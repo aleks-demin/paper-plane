@@ -13,6 +13,7 @@ use gtk::CompositeTemplate;
 
 use crate::model;
 use crate::strings;
+use crate::ui;
 use crate::utils;
 
 mod imp {
@@ -191,8 +192,11 @@ impl MessageReply {
         let chat = message.chat_();
         let reply_to_chat_id = imp.reply_to_chat_id.get();
 
-        // Jumping is only supported for replies within the same chat
+        // The replied message can belong to another chat, e.g. for replies to
+        // messages in a forwarded message or in channels' comment sections.
         if reply_to_chat_id != 0 && reply_to_chat_id != chat.id() {
+            let history = utils::ancestor::<_, ui::ChatHistory>(self);
+            history.jump_to_message_in_chat(reply_to_chat_id, message_id);
             return;
         }
 

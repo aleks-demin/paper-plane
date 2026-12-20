@@ -482,6 +482,36 @@ impl Chat {
         }
     }
 
+    /// Returns whether the current user is allowed to send messages in this chat.
+    pub(crate) fn can_send_messages(&self) -> bool {
+        use tdlib::enums::ChatMemberStatus::*;
+
+        let chat_type = self.chat_type();
+        let is_channel = chat_type.supergroup().is_some_and(|supergroup| supergroup.is_channel());
+        let member_status = match chat_type {
+            model::ChatType::Supergroup(supergroup) => Some(supergroup.status()),
+            model::ChatType::BasicGroup(group) => Some(group.status()),
+            _ => None,
+        };
+
+        let Some(status) = member_status else {
+            // Private and secret chats have no membership restrictions.
+            return true;
+        };
+
+        match status.0 {
+            Creator(_) => true,
+            // In broadcast channels, administrators may lack the right to post.
+            Administrator(data) => !is_channel || data.rights.can_post_messages,
+            Member(_) => self.permissions().0.can_send_basic_messages,
+            Restricted(data) => {
+                self.permissions().0.can_send_basic_messages
+                    && data.permissions.can_send_basic_messages
+            }
+            Left | Banned(_) => false,
+        }
+    }
+
     pub(crate) fn connect_new_message<F: Fn(&Self, model::Message) + 'static>(
         &self,
         f: F,
@@ -605,9 +635,10 @@ impl Chat {
                 replied_messages.insert((chat_id, message_id), message.clone());
                 Ok(message)
             }
-            // A "MessageIdInvalid" error means that the message doesn't exist
-            // anymore (e.g. it was deleted), so the negative result can be cached
-            Err(err) if err.code == 400 => {
+            // A "MessageIdInvalid" error (400) or a "Not Found" error (404)
+            // means that the message doesn't exist anymore (e.g. it was
+            // deleted), so the negative result can be cached
+            Err(err) if err.code == 400 || err.code == 404 => {
                 replied_messages.insert((chat_id, message_id), None);
                 Ok(None)
             }

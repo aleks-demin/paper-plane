@@ -417,7 +417,7 @@ impl Row {
 
     fn can_reply_to_message(&self) -> bool {
         if let Some(message) = self.message().downcast_ref::<model::Message>() {
-            can_send_messages_in_chat(&message.chat_())
+            message.chat_().can_send_messages()
         } else {
             false
         }
@@ -433,7 +433,7 @@ impl Row {
             // TODO: Support more message types in the future
             is_text_message
                 && message.can_be_edited()
-                && can_send_messages_in_chat(&message.chat_())
+                && message.chat_().can_send_messages()
         } else {
             false
         }
@@ -621,26 +621,4 @@ fn find_message_label(widget: &gtk::Widget) -> Option<ui::MessageLabel> {
     }
 
     None
-}
-
-fn can_send_messages_in_chat(chat: &model::Chat) -> bool {
-    use tdlib::enums::ChatMemberStatus::*;
-    let member_status = match chat.chat_type() {
-        model::ChatType::Supergroup(supergroup) => Some(supergroup.status()),
-        model::ChatType::BasicGroup(supergroup) => Some(supergroup.status()),
-        _ => None,
-    };
-    member_status
-        .map(|s| match s.0 {
-            Creator(_) => true,
-            Administrator(_) => true,
-            Member(_) => chat.permissions().0.can_send_basic_messages,
-            Restricted(data) => {
-                chat.permissions().0.can_send_basic_messages
-                    && data.permissions.can_send_basic_messages
-            }
-            Left => false,
-            Banned(_) => false,
-        })
-        .unwrap_or(true)
 }

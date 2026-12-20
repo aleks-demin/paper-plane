@@ -236,6 +236,13 @@ impl Session {
         }
     }
 
+    /// Unselects the currently selected chat, if there is one.
+    pub(crate) fn unselect_chat(&self) {
+        self.imp()
+            .sidebar
+            .set_selected_chat(Option::<model::Chat>::None);
+    }
+
     pub(crate) fn handle_paste_action(&self) {
         self.imp().content.handle_paste_action();
     }

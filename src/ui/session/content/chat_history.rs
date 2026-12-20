@@ -27,6 +27,19 @@ const INITIAL_LOAD_LIMIT: i32 = 30;
 /// a TDLib request on every change of the visible messages.
 const VIEW_MESSAGES_DELAY_MS: u64 = 150;
 
+/// A position in the chat history that can be restored later, e.g. when
+/// walking the jump history back with the scroll-down button.
+#[derive(Debug)]
+enum HistoryPosition {
+    /// The history was anchored at the newest message of the chat.
+    Newest,
+    /// The history was anchored at a message, e.g. an unread block.
+    Message {
+        id: crate::types::MessageId,
+        is_unread_anchor: bool,
+    },
+}
+
 mod imp {
     use super::*;
 
@@ -37,6 +50,19 @@ mod imp {
         pub(super) chat_handler: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) model: RefCell<Option<model::ChatHistoryModel>>,
         pub(super) message_menu: OnceCell<gtk::PopoverMenu>,
+        pub(super) jump_stack: RefCell<Vec<super::HistoryPosition>>,
+        /// Whether the message the history is anchored at was seen in the
+        /// viewport since the history was installed. See the scroll handler
+        /// for how this is used to invalidate the jump history.
+        pub(super) jump_anchor_seen: Cell<bool>,
+        /// Counter incremented for each history fill request, so that a
+        /// superseded asynchronous fill doesn't install its model over a newer
+        /// one.
+        pub(super) fill_generation: Cell<u64>,
+        /// A message of another chat to jump to once its chat is selected,
+        /// as `(chat_id, message_id)`. Used when jumping to a replied message
+        /// that belongs to another chat.
+        pub(super) pending_jump: Cell<(i64, i64)>,
         pub(super) is_auto_scrolling: Cell<bool>,
         pub(super) is_loading_messages: Cell<bool>,
         pub(super) sticky: Cell<bool>,
@@ -173,6 +199,33 @@ mod imp {
                         }
                 } else {
                     obj.set_sticky(adj.value() + adj.page_size() >= adj.upper());
+
+                    // The jump history is only valid while the message the
+                    // history is anchored at is visible. Once the user scrolls
+                    // it out of the viewport, the jump history is abandoned.
+                    // The anchor is not necessarily visible right after a jump
+                    // or a restore, so the history is only abandoned once it
+                    // was visible and disappeared again.
+                    if !imp.jump_stack.borrow().is_empty() {
+                        let anchor = imp
+                            .model
+                            .borrow()
+                            .as_ref()
+                            .map(|m| m.anchor())
+                            .unwrap_or_default();
+
+                        if anchor != 0 {
+                            if imp.viewed_message_ids.borrow().contains(&anchor) {
+                                imp.jump_anchor_seen.set(true);
+                            } else if imp.jump_anchor_seen.get() {
+                                log::debug!(
+                                    "Clearing jump stack, message {anchor} is no longer visible"
+                                );
+                                imp.jump_anchor_seen.set(false);
+                                imp.jump_stack.borrow_mut().clear();
+                            }
+                        }
+                    }
 
                     // The list is reversed: a small value means that the oldest
                     // loaded message is visible, while a value close to the upper
@@ -313,8 +366,7 @@ impl ChatHistory {
                 {
                     Ok(_) => {
                         // Unselect recently left chat
-                        utils::ancestor::<_, ui::Sidebar>(self)
-                            .set_selected_chat(Option::<model::Chat>::None);
+                        utils::ancestor::<_, ui::Session>(self).unselect_chat();
                     }
                     Err(e) => log::warn!("Failed to leave chat: {:?}", e),
                 }
@@ -409,6 +461,10 @@ impl ChatHistory {
 
         let imp = self.imp();
 
+        // Stored jump positions belong to the old chat.
+        imp.jump_stack.borrow_mut().clear();
+        imp.jump_anchor_seen.set(false);
+
         if let Some(chat) = old_chat {
             chat.disconnect(imp.chat_handler.replace(None).unwrap());
             perform_chat_action(chat.as_ref(), tdlib::functions::close_chat);
@@ -438,7 +494,17 @@ impl ChatHistory {
                 },
             );
 
-            let model = model::ChatHistoryModel::new(chat);
+            // Consume a pending cross-chat jump, if there is one. It is
+            // consumed regardless of whether it matches, so that a stale jump
+            // can't hijack a later chat selection.
+            let pending_jump = imp.pending_jump.take();
+            let model = if pending_jump.0 == chat.id() && pending_jump.1 != 0 {
+                log::debug!("Opening chat {} at message {}", chat.id(), pending_jump.1);
+
+                model::ChatHistoryModel::new_for_message(chat, pending_jump.1)
+            } else {
+                model::ChatHistoryModel::new(chat)
+            };
 
             let handler = chat.connect_new_message(clone!(
                 #[weak(rename_to = obj)]
@@ -506,19 +572,15 @@ impl ChatHistory {
         flatten_model.n_items().saturating_sub(history_count)
     }
 
-    /// Loads a window of messages around the anchor of the chat history and
-    /// scrolls the list view to it.
-    async fn load_around_anchor(&self, model: &model::ChatHistoryModel) {
+    /// Positions the viewport of the list view at the anchor of the chat
+    /// history model.
+    fn position_at_anchor(&self, model: &model::ChatHistoryModel) {
         let imp = self.imp();
 
         let anchor = model.anchor();
 
-        if let Err(e) = model.load_around_anchor().await {
-            log::warn!("Couldn't load the messages around the anchor: {}", e);
-            return;
-        }
-
         let Some(mut position) = model.find_message_position(anchor) else {
+            log::warn!("Anchor {anchor} not found in the loaded history");
             return;
         };
 
@@ -533,12 +595,57 @@ impl ChatHistory {
 
         position += self.sponsored_message_count();
 
+        let adj = imp.list_view.vadjustment().unwrap();
+
+        log::debug!(
+            "Scrolling to anchor (anchor = {anchor}, position = {position}, n_items = {}, adj.value = {}, adj.upper = {}, adj.page_size = {})",
+            model.n_items(),
+            adj.value(),
+            adj.upper(),
+            adj.page_size(),
+        );
+
+        // The `FOCUS` flag makes GTK create the item at the target position
+        // right away, even if it is far away from the viewport, and anchors
+        // the viewport at it. Without it, `scroll_to` silently does nothing
+        // for items that were not allocated yet.
         imp.list_view
-            .scroll_to(position, gtk::ListScrollFlags::NONE, None);
+            .scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
+
+        log::debug!(
+            "Scrolled to anchor (adj.value = {}, adj.upper = {}, adj.page_size = {})",
+            adj.value(),
+            adj.upper(),
+            adj.page_size(),
+        );
+    }
+
+    /// Installs the prepared chat history model in the list view.
+    fn install_history_model(
+        &self,
+        model: &model::ChatHistoryModel,
+        list_view_model: gio::ListModel,
+    ) {
+        let imp = self.imp();
+
+        log::debug!("Installing history model (n_items = {})", model.n_items());
+
+        // The anchor of the new history was not seen in the viewport yet.
+        imp.jump_anchor_seen.set(false);
+
+        let selection = gtk::NoSelection::new(Some(list_view_model));
+        imp.list_view.set_model(Some(&selection));
+
+        imp.model.replace(Some(model.clone()));
     }
 
     /// Installs the chat history model in the list view and fills it
     /// asynchronously.
+    ///
+    /// The messages of the new model are loaded and only then installed in
+    /// the list view, so that the previously shown history stays visible
+    /// until the new one is ready instead of showing an empty list, e.g.
+    /// when jumping to another message or switching chats.
     ///
     /// If the model is anchored at the newest message, the history is filled
     /// from the newest end until the viewport can scroll, e.g. when opening
@@ -554,12 +661,12 @@ impl ChatHistory {
         // a chance to run.
         imp.is_loading_messages.set(true);
 
+        // Invalidate any fill that is still in flight, so that it can't
+        // install its model over this one.
+        let generation = imp.fill_generation.get().wrapping_add(1);
+        imp.fill_generation.set(generation);
+
         let list_view_model = self.create_list_model(chat, model);
-
-        let selection = gtk::NoSelection::new(Some(list_view_model));
-        imp.list_view.set_model(Some(&selection));
-
-        imp.model.replace(Some(model.clone()));
 
         let widget = self.clone();
         let model_weak = model.downgrade();
@@ -572,8 +679,17 @@ impl ChatHistory {
             async move {
                 let imp = obj.imp();
 
+                if imp.fill_generation.get() != generation {
+                    log::debug!("Discarding stale chat history fill");
+                    return;
+                }
+
                 log::debug!(
-                    "Filling chat history (at_newest = {}, is_unread_anchor = {})",
+                    "Filling chat history (anchor = {}, at_newest = {}, is_unread_anchor = {})",
+                    model_weak
+                        .upgrade()
+                        .map(|m| m.anchor())
+                        .unwrap_or_default(),
                     model_weak.upgrade().map(|m| m.at_newest()).unwrap_or(false),
                     model_weak
                         .upgrade()
@@ -582,20 +698,74 @@ impl ChatHistory {
                 );
 
                 let scrollbar = imp.scrolled_window.vscrollbar();
-                scrollbar.set_visible(false);
-
-                let adj = imp.list_view.vadjustment().unwrap();
-                adj.set_value(0.0);
 
                 if obj.chat().is_some() {
                     if let Some(model) = model_weak.upgrade() {
+                        let mut has_more_older = false;
+                        let mut limit = (INITIAL_LOAD_LIMIT / 2).max(2);
+
+                        // Load the messages before installing the model, so
+                        // that the previously shown history stays visible
+                        // until the new one is ready and the first paint of
+                        // the new view isn't empty.
+                        if model.at_newest() {
+                            log::debug!("Loading initial history messages");
+
+                            match model.load_older_messages(INITIAL_LOAD_LIMIT).await {
+                                Ok(more) => {
+                                    has_more_older = more;
+                                    log::debug!(
+                                        "Loaded initial history messages (n_items = {}, more = {more})",
+                                        model.n_items(),
+                                    );
+                                }
+                                Err(model::ChatHistoryError::AlreadyLoading) => {
+                                    log::debug!("Initial load already in flight");
+                                    has_more_older = true;
+                                    limit = INITIAL_LOAD_LIMIT;
+                                }
+                                Err(model::ChatHistoryError::Tdlib(e)) => {
+                                    log::warn!("Couldn't load initial history messages: {e:?}");
+                                }
+                            }
+                        } else {
+                            log::debug!("Loading messages around the anchor");
+
+                            if let Err(e) = model.load_around_anchor().await {
+                                log::warn!("Couldn't load the messages around the anchor: {}", e);
+                            }
+                        }
+
+                        if imp.fill_generation.get() != generation {
+                            log::debug!("Discarding stale chat history fill");
+                            return;
+                        }
+
+                        scrollbar.set_visible(false);
+
+                        obj.install_history_model(&model, list_view_model);
+
+                        let adj = imp.list_view.vadjustment().unwrap();
+
                         if model.at_newest() {
                             // Fill the viewport with messages, using
-                            // progressively smaller chunks, so that the first
-                            // paint happens after a single TDLib request
-                            let mut limit = INITIAL_LOAD_LIMIT;
+                            // progressively smaller chunks, in case the
+                            // initial load didn't fill it up yet.
+                            // The adjustment still holds the previous
+                            // history's values until the next allocation,
+                            // so reset it and give the list view a chance
+                            // to allocate the new model before deciding
+                            // whether more messages are needed.
+                            adj.set_value(0.0);
 
-                            while adj.value() == 0.0 {
+                            glib::timeout_future(std::time::Duration::from_millis(20)).await;
+
+                            if imp.fill_generation.get() != generation {
+                                log::debug!("Discarding stale chat history fill");
+                                return;
+                            }
+
+                            while has_more_older && adj.value() == 0.0 {
                                 let adj_value = adj.value();
                                 let adj_upper = adj.upper();
                                 let adj_page_size = adj.page_size();
@@ -626,6 +796,11 @@ impl ChatHistory {
                                         break;
                                     }
                                 }
+
+                                if imp.fill_generation.get() != generation {
+                                    log::debug!("Discarding stale chat history fill");
+                                    return;
+                                }
                             }
 
                             log::debug!(
@@ -637,10 +812,30 @@ impl ChatHistory {
                             );
                             obj.set_sticky(true);
                         } else {
-                            log::debug!("Loading messages around the anchor");
-                            obj.load_around_anchor(&model).await;
-
                             log::debug!("Anchor window loaded (n_items = {})", model.n_items(),);
+
+                            // Position the viewport at the anchor right away,
+                            // so that the first allocation with the new model
+                            // already anchors at the target. The list view
+                            // only gets its items allocated in the next frame
+                            // though, and `scroll_to` may silently do nothing
+                            // before that, so also retry in an idle
+                            // afterwards.
+                            obj.position_at_anchor(&model);
+
+                            glib::idle_add_local_once(clone!(
+                                #[weak]
+                                obj,
+                                #[weak]
+                                model,
+                                move || {
+                                    if obj.imp().model.borrow().as_ref() == Some(&model) {
+                                        obj.position_at_anchor(&model);
+                                    } else {
+                                        log::debug!("Not positioning at anchor, another history was installed");
+                                    }
+                                }
+                            ));
 
                             obj.set_sticky(false);
                         }
@@ -669,9 +864,115 @@ impl ChatHistory {
             return;
         };
 
+        log::debug!("Jumping to message {message_id}");
+
+        // Remember the position that is being jumped away from, so that the
+        // scroll-down button can walk the jump history back.
+        let imp = self.imp();
+
+        if let Some(current_model) = imp.model.borrow().as_ref().cloned() {
+            // A history that was re-anchored at an already loaded message
+            // keeps its `at_newest` flag, so only treat it as the newest
+            // position when it was never re-anchored.
+            let position = if current_model.at_newest() && current_model.anchor() == 0 {
+                HistoryPosition::Newest
+            } else {
+                HistoryPosition::Message {
+                    id: current_model.anchor(),
+                    is_unread_anchor: current_model.is_unread_anchor(),
+                }
+            };
+
+            imp.jump_stack.borrow_mut().push(position);
+            log::debug!("Jump stack pushed (len = {})", imp.jump_stack.borrow().len());
+
+            // If the message is already loaded, the history doesn't need to
+            // be reloaded around it: re-anchor at it and scroll to it. This
+            // avoids a TDLib request, which is important because jumping
+            // around frequently can hit Telegram rate limits otherwise.
+            if current_model.find_message_position(message_id).is_some() {
+                log::debug!("Jumped to an already loaded message");
+
+                imp.jump_anchor_seen.set(false);
+                current_model.set_anchor(message_id, false);
+                self.position_at_anchor(&current_model);
+                return;
+            }
+        }
+
         let model = model::ChatHistoryModel::new_for_message(&chat, message_id);
 
         self.set_history_model(&chat, &model);
+    }
+
+    /// Shows the message with the specified id of the chat with the specified
+    /// id, selecting that chat if needed.
+    pub(crate) fn jump_to_message_in_chat(&self, chat_id: i64, message_id: i64) {
+        let Some(current_chat) = self.chat() else {
+            return;
+        };
+
+        let session = current_chat.session_();
+
+        if let Some(chat) = session.try_chat(chat_id) {
+            self.jump_to_message_in_chat_now(&chat, message_id);
+            return;
+        }
+
+        // The chat wasn't downloaded by TDLib yet, e.g. a public channel the
+        // user isn't a member of. Download it: TDLib guarantees that the
+        // `updateNewChat` for this chat is processed before `getChat` returns.
+        let client_id = session.client_().id();
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                if let Err(e) = tdlib::functions::get_chat(chat_id, client_id).await {
+                    log::warn!("Failed to download chat {chat_id}: {:?}", e);
+                    utils::show_toast(
+                        &obj,
+                        gettext("Can't open the chat of the replied message"),
+                    );
+                    return;
+                }
+
+                // `updateNewChat` should have been processed by now, but retry
+                // once shortly, just in case.
+                let chat = match session.try_chat(chat_id) {
+                    Some(chat) => Some(chat),
+                    None => {
+                        glib::timeout_future(std::time::Duration::from_millis(100)).await;
+                        session.try_chat(chat_id)
+                    }
+                };
+
+                match chat {
+                    Some(chat) => obj.jump_to_message_in_chat_now(&chat, message_id),
+                    None => log::warn!("Chat {chat_id} is still not known after downloading it"),
+                }
+            }
+        ));
+    }
+
+    /// Shows the message with the specified id of the specified chat,
+    /// selecting the chat if needed.
+    fn jump_to_message_in_chat_now(&self, chat: &model::Chat, message_id: i64) {
+        if self.chat().as_ref() == Some(chat) {
+            self.jump_to_message(message_id);
+            return;
+        }
+
+        let imp = self.imp();
+
+        // The chat is about to be switched. Ask `set_chat` to open the history
+        // at the message instead of at the chat's default position.
+        imp.pending_jump.set((chat.id(), message_id));
+
+        let session = utils::ancestor::<_, ui::Session>(self);
+        session.select_chat(chat.id());
     }
 
     pub(crate) fn sticky(&self) -> bool {
@@ -698,44 +999,70 @@ impl ChatHistory {
 
     /// Handles the scroll-down button press.
     ///
-    /// If the chat has unread messages that are not in the loaded history
-    /// window, jumps to the first unread message. If the newest messages are
-    /// not loaded anymore, e.g. after jumping to an old message, re-opens
-    /// the history at the newest message. Otherwise, plain scrolling to the
+    /// Walks the jump history back: each press restores the position that the
+    /// last jump was made from, until the history is exhausted. When it is
+    /// empty, goes to the end of the conversation: re-opens the history at the
+    /// newest message if the newest messages are not loaded anymore, e.g.
+    /// after jumping to an old message. Otherwise, plain scrolling to the
     /// bottom is used.
     fn handle_scroll_down(&self) {
-        let Some(chat) = self.chat() else {
+        let imp = self.imp();
+
+        let position = imp.jump_stack.borrow_mut().pop();
+        if let Some(position) = position {
+            log::debug!("Restoring jump history position: {position:?}");
+
+            self.restore_jump_position(position);
+            return;
+        }
+
+        let Some(model) = imp.model.borrow().as_ref().cloned() else {
             self.scroll_down();
             return;
         };
 
-        let Some(model) = self.imp().model.borrow().as_ref().cloned() else {
-            self.scroll_down();
-            return;
-        };
-
-        // The history is anchored at the last read message when there are
-        // unread messages. A chat that was never read has no such anchor and
-        // jumping to the newest message is used instead.
-        if chat.unread_count() > 0 && chat.last_read_inbox_message_id() != 0 && !model.at_newest() {
-            self.jump_to_first_unread();
-        } else if !model.at_newest() {
+        if !model.at_newest() {
             self.go_to_newest();
         } else {
             self.scroll_down();
         }
     }
 
-    /// Re-anchors the history at the first unread message and positions the
-    /// viewport at it. This is similar to opening the chat with unread
-    /// messages, so that the unread block is shown instead of reloading
-    /// newer messages one chunk at a time.
-    fn jump_to_first_unread(&self) {
+    /// Re-opens the history at the position stored in the jump history.
+    fn restore_jump_position(&self, position: HistoryPosition) {
         let Some(chat) = self.chat() else {
             return;
         };
 
-        let model = model::ChatHistoryModel::new(&chat);
+        // If the position is a message that is already loaded and not an
+        // unread anchor, the history doesn't need to be reloaded around it:
+        // re-anchor at it and scroll to it. This avoids a TDLib request,
+        // which is important because Telegram rate limits those requests
+        // when they are issued frequently.
+        if let HistoryPosition::Message {
+            id,
+            is_unread_anchor: false,
+        } = &position
+        {
+            if let Some(current_model) = self.imp().model.borrow().as_ref().cloned() {
+                if current_model.find_message_position(*id).is_some() {
+                    log::debug!("Restored a position in the already loaded history");
+
+                    self.imp().jump_anchor_seen.set(false);
+                    current_model.set_anchor(*id, false);
+                    self.position_at_anchor(&current_model);
+                    return;
+                }
+            }
+        }
+
+        let model = match position {
+            HistoryPosition::Newest => model::ChatHistoryModel::new_at_newest(&chat),
+            HistoryPosition::Message {
+                id,
+                is_unread_anchor,
+            } => model::ChatHistoryModel::new_anchored(&chat, id, is_unread_anchor),
+        };
 
         self.set_history_model(&chat, &model);
     }
@@ -748,7 +1075,7 @@ impl ChatHistory {
             return;
         };
 
-        let model = model::ChatHistoryModel::new(&chat);
+        let model = model::ChatHistoryModel::new_at_newest(&chat);
 
         self.set_history_model(&chat, &model);
     }

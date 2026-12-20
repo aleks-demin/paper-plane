@@ -118,9 +118,8 @@ mod imp {
                         .await
                     {
                         Ok(_) => {
-                            let sidebar = utils::ancestor::<_, ui::Sidebar>(&widget);
                             // Select chat recently joined by the user
-                            sidebar.set_selected_chat(Some(&chat));
+                            utils::ancestor::<_, ui::Session>(&widget).select_chat(chat.id());
                         }
                         Err(e) => {
                             log::warn!("Failed to join chat: {e:?}");
@@ -375,7 +374,9 @@ impl ChatActionBar {
         // message composition state as draft message first
         if let ChatActionBarState::Editing(_) = state {
             utils::block_on(async move {
-                self.save_message_as_draft().await;
+                if let Some(chat) = self.chat() {
+                    self.save_message_as_draft(&chat).await;
+                }
             });
         }
 
@@ -638,45 +639,51 @@ impl ChatActionBar {
         }
     }
 
-    async fn save_message_as_draft(&self) {
-        if let Some(chat) = self.chat() {
-            let client_id = chat.session_().client_().id();
-            let chat_id = chat.id();
-            let reply_to_message_id =
-                if let ChatActionBarState::Replying(id) = self.imp().state.get() {
-                    id
-                } else {
-                    0
-                };
-            let reply_to = if reply_to_message_id != 0 {
-                Some(tdlib::enums::InputMessageReplyTo::Message(
-                    tdlib::types::InputMessageReplyToMessage {
-                        message_id: reply_to_message_id,
-                        quote: None,
-                        checklist_task_id: 0,
-                    },
-                ))
-            } else {
-                None
-            };
-            let draft_message =
-                self.compose_text_message()
-                    .await
-                    .map(|message| tdlib::types::DraftMessage {
-                        reply_to,
-                        date: glib::DateTime::now_local().unwrap().to_unix() as i32,
-                        input_message_text: message,
-                        effect_id: 0,
-                        suggested_post_info: None,
-                    });
+    async fn save_message_as_draft(&self, chat: &model::Chat) {
+        if !chat.can_send_messages() {
+            return;
+        }
 
-            // Save draft message
-            let result =
-                tdlib::functions::set_chat_draft_message(chat_id, None, draft_message, client_id)
-                    .await;
-            if let Err(e) = result {
-                log::warn!("Error setting a draft message: {:?}", e);
-            }
+        let client_id = chat.session_().client_().id();
+        let reply_to_message_id = if let ChatActionBarState::Replying(id) = self.imp().state.get() {
+            id
+        } else {
+            0
+        };
+        let reply_to = if reply_to_message_id != 0 {
+            Some(tdlib::enums::InputMessageReplyTo::Message(
+                tdlib::types::InputMessageReplyToMessage {
+                    message_id: reply_to_message_id,
+                    quote: None,
+                    checklist_task_id: 0,
+                },
+            ))
+        } else {
+            None
+        };
+        let draft_message = self
+            .compose_text_message()
+            .await
+            .map(|message| tdlib::types::DraftMessage {
+                reply_to,
+                date: glib::DateTime::now_local().unwrap().to_unix() as i32,
+                input_message_text: message,
+                effect_id: 0,
+                suggested_post_info: None,
+            });
+
+        // There is nothing to save if the entry is empty and there is no
+        // draft to clear, so avoid the request.
+        if draft_message.is_none() && chat.draft_message().is_none() {
+            return;
+        }
+
+        // Save draft message
+        let result =
+            tdlib::functions::set_chat_draft_message(chat.id(), None, draft_message, client_id)
+                .await;
+        if let Err(e) = result {
+            log::warn!("Error setting a draft message: {:?}", e);
         }
     }
 
@@ -782,17 +789,19 @@ impl ChatActionBar {
     }
 
     fn set_chat(&self, chat: Option<&model::Chat>) {
-        if self.chat().as_ref() == chat {
+        let old_chat = self.chat();
+        if old_chat.as_ref() == chat {
             return;
         }
 
-        utils::spawn(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            async move {
-                obj.save_message_as_draft().await;
-            }
-        ));
+        // Save the draft of the chat we are leaving, while the message entry
+        // still holds its content and before it is replaced with the draft of
+        // the new chat below.
+        if let Some(old_chat) = old_chat {
+            utils::block_on(async {
+                self.save_message_as_draft(&old_chat).await;
+            });
+        }
 
         let imp = self.imp();
         let mut bindings = imp.bindings.borrow_mut();

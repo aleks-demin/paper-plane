@@ -144,6 +144,17 @@ impl ChatHistoryModel {
     }
 
     /// Creates a `ChatHistoryModel` for the specified chat, anchored at the
+    /// newest message of the chat, even if it has unread messages.
+    pub(crate) fn new_at_newest(chat: &model::Chat) -> Self {
+        log::debug!(
+            "Creating chat history model for chat {} (anchor = 0, at_newest = true)",
+            chat.id(),
+        );
+
+        Self::with_anchor(chat, 0, false, true)
+    }
+
+    /// Creates a `ChatHistoryModel` for the specified chat, anchored at the
     /// message with the specified id.
     ///
     /// This can be used to show a specific message of a chat, e.g. when
@@ -151,6 +162,22 @@ impl ChatHistoryModel {
     /// in between.
     pub(crate) fn new_for_message(chat: &model::Chat, message_id: MessageId) -> Self {
         Self::with_anchor(chat, message_id, false, false)
+    }
+
+    /// Creates a `ChatHistoryModel` for the specified chat, anchored at the
+    /// message with the specified id, optionally marking the anchor as the
+    /// last read message of a chat with unread messages.
+    pub(crate) fn new_anchored(
+        chat: &model::Chat,
+        message_id: MessageId,
+        is_unread_anchor: bool,
+    ) -> Self {
+        log::debug!(
+            "Creating chat history model for chat {} (anchor = {message_id}, is_unread_anchor = {is_unread_anchor})",
+            chat.id(),
+        );
+
+        Self::with_anchor(chat, message_id, is_unread_anchor, false)
     }
 
     fn with_anchor(
@@ -919,6 +946,14 @@ impl ChatHistoryModel {
     /// The message id from which this chat history loads the initial messages.
     pub(crate) fn anchor(&self) -> MessageId {
         self.imp().anchor.get()
+    }
+
+    /// Re-anchors this chat history at the message with the specified id
+    /// without reloading it, e.g. when jumping to a message that is already
+    /// loaded.
+    pub(crate) fn set_anchor(&self, message_id: MessageId, is_unread_anchor: bool) {
+        self.imp().anchor.set(message_id);
+        self.imp().is_unread_anchor.set(is_unread_anchor);
     }
 
     /// Whether this chat history is anchored at the last read message of a
