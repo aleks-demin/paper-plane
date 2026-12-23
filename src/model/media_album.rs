@@ -7,8 +7,9 @@ use gtk::glib;
 use gtk::subclass::prelude::*;
 
 use crate::model;
+use crate::rich_text;
+use crate::rich_text::RichText;
 use crate::types::MessageId;
-use crate::utils;
 
 mod imp {
     use super::*;
@@ -190,7 +191,7 @@ impl MediaAlbum {
     ///
     /// Telegram's official clients display the caption of the last message of
     /// the album that has one.
-    pub(crate) fn caption(&self) -> String {
+    pub(crate) fn caption(&self) -> RichText {
         let store = self.store();
         let n = store.n_items();
 
@@ -209,12 +210,12 @@ impl MediaAlbum {
 
                 if let Some(formatted_text) = formatted_text {
                     if !formatted_text.text.is_empty() {
-                        return utils::parse_formatted_text(formatted_text.clone());
+                        return rich_text::parse(formatted_text);
                     }
                 }
             }
         }
 
-        String::new()
+        RichText::default()
     }
 }

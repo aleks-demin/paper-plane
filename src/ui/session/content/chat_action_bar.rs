@@ -8,6 +8,7 @@ use gettextrs::gettext;
 use glib::clone;
 use gtk::gio;
 use gtk::glib;
+use gtk::pango;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
@@ -69,7 +70,8 @@ mod imp {
         #[template_child]
         pub(super) top_bar_title_label: TemplateChild<gtk::Inscription>,
         #[template_child]
-        pub(super) top_bar_message_label: TemplateChild<gtk::Inscription>,
+        pub(super) top_bar_message_label_box: TemplateChild<gtk::Box>,
+        pub(super) top_bar_message_label: RefCell<Option<ui::SpoilerLabel>>,
         #[template_child]
         pub(super) message_entry: TemplateChild<ui::MessageEntry>,
         #[template_child]
@@ -249,6 +251,17 @@ mod imp {
                 }
             ));
 
+            let top_bar_message_label = ui::SpoilerLabel::new();
+            let inner = top_bar_message_label.inner();
+            inner.set_ellipsize(pango::EllipsizeMode::End);
+            inner.set_xalign(0.0);
+            inner.set_single_line_mode(true);
+            top_bar_message_label.set_hexpand(true);
+            self.top_bar_message_label_box
+                .append(&top_bar_message_label);
+            self.top_bar_message_label
+                .replace(Some(top_bar_message_label));
+
             // The message entry is always empty at this point, so disable the
             // send-message action
             obj.action_set_enabled("chat-action-bar.send-message", false);
@@ -404,7 +417,9 @@ impl ChatActionBar {
         match imp.state.get() {
             Composing => {
                 imp.top_bar_title_label.set_text(None);
-                imp.top_bar_message_label.set_text(None);
+                if let Some(label) = imp.top_bar_message_label.borrow().as_ref() {
+                    label.set_plain_text(None);
+                }
                 imp.top_bar_revealer.set_reveal_child(false);
             }
             Replying(message_id) => {
@@ -413,12 +428,15 @@ impl ChatActionBar {
                     // TODO: Make these labels auto update
                     imp.top_bar_title_label
                         .set_text(Some(&strings::message_sender(&message.sender(), true)));
-                    imp.top_bar_message_label
-                        .set_text(Some(&strings::message_content(&message)));
+                    if let Some(label) = imp.top_bar_message_label.borrow().as_ref() {
+                        let preview = strings::message_content_preview(&message);
+                        label.set_preview(&preview);
+                    }
                 } else {
                     imp.top_bar_title_label.set_text(Some(&gettext("Unknown")));
-                    imp.top_bar_message_label
-                        .set_text(Some(&gettext("Deleted Message")));
+                    if let Some(label) = imp.top_bar_message_label.borrow().as_ref() {
+                        label.set_plain_text(Some(&gettext("Deleted Message")));
+                    }
                 }
 
                 imp.top_bar_image
@@ -430,12 +448,15 @@ impl ChatActionBar {
                 if let Some(message) = self.chat().and_then(|c| c.message(message_id)) {
                     imp.top_bar_title_label
                         .set_text(Some(&gettext("Edit Message")));
-                    imp.top_bar_message_label
-                        .set_text(Some(&strings::message_content(&message)));
+                    if let Some(label) = imp.top_bar_message_label.borrow().as_ref() {
+                        let preview = strings::message_content_preview(&message);
+                        label.set_preview(&preview);
+                    }
                 } else {
                     imp.top_bar_title_label.set_text(Some(&gettext("Unknown")));
-                    imp.top_bar_message_label
-                        .set_text(Some(&gettext("Deleted Message")));
+                    if let Some(label) = imp.top_bar_message_label.borrow().as_ref() {
+                        label.set_plain_text(Some(&gettext("Deleted Message")));
+                    }
                 }
 
                 imp.top_bar_image.set_icon_name(Some("edit-symbolic"));
@@ -673,8 +694,7 @@ impl ChatActionBar {
             .message_entry
             .formatted_text()
             .map(|formatted_text| formatted_text.0);
-        let reply_to_message_id = if let ChatActionBarState::Replying(id) = self.imp().state.get()
-        {
+        let reply_to_message_id = if let ChatActionBarState::Replying(id) = self.imp().state.get() {
             id
         } else {
             0
@@ -750,13 +770,9 @@ impl ChatActionBar {
             }
 
             // Save draft message
-            let result = tdlib::functions::set_chat_draft_message(
-                chat.id(),
-                None,
-                draft_message,
-                client_id,
-            )
-            .await;
+            let result =
+                tdlib::functions::set_chat_draft_message(chat.id(), None, draft_message, client_id)
+                    .await;
             if let Err(e) = result {
                 log::warn!("Error setting a draft message: {:?}", e);
             }

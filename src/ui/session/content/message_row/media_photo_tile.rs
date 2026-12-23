@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::cell::RefCell;
 
 use glib::clone;
@@ -11,6 +12,7 @@ use gtk::subclass::prelude::*;
 use super::FileStatus;
 use crate::model;
 use crate::model::MediaType;
+use crate::ui::BlurOverlay;
 use crate::ui::MediaViewer;
 use crate::ui::ViewerEntry;
 use crate::ui::ViewerItem;
@@ -27,6 +29,7 @@ mod imp {
         #[property(get, default = 1.0)]
         pub(super) aspect_ratio: Cell<f64>,
         pub(super) overlay: gtk::Overlay,
+        pub(super) spoiler_overlay: OnceCell<BlurOverlay>,
         pub(super) picture: super::super::MediaPicture,
         pub(super) download_button: super::super::MediaDownloadButton,
         pub(super) click: gtk::GestureClick,
@@ -96,7 +99,12 @@ mod imp {
             self.click.set_button(1);
             self.overlay.add_controller(self.click.clone());
 
-            self.overlay.set_parent(&*obj);
+            let spoiler_overlay = BlurOverlay::new();
+            spoiler_overlay.set_child(&self.overlay);
+            spoiler_overlay.add_css_class("media-spoiler");
+            spoiler_overlay.set_overflow(gtk::Overflow::Hidden);
+            spoiler_overlay.set_parent(&*obj);
+            self.spoiler_overlay.set(spoiler_overlay).unwrap();
 
             let handler_id = self.loader.connect_status_notify(clone!(
                 #[weak]
@@ -122,7 +130,10 @@ mod imp {
             }
 
             self.thumbnail.unparent();
-            self.overlay.unparent();
+            if let Some(spoiler_overlay) = self.spoiler_overlay.get() {
+                spoiler_overlay.clear_child();
+                spoiler_overlay.unparent();
+            }
         }
     }
 
@@ -150,6 +161,17 @@ impl Default for MediaPhotoTile {
 
 /// A tile of a media album (or a single media message) showing a photo.
 impl MediaPhotoTile {
+    /// Sets whether the media of this tile must be hidden under a spoiler
+    /// overlay.
+    pub(crate) fn set_has_spoiler(&self, has_spoiler: bool) {
+        let imp = self.imp();
+        let Some(spoiler_overlay) = imp.spoiler_overlay.get() else {
+            return;
+        };
+
+        spoiler_overlay.set_hidden(has_spoiler);
+    }
+
     /// Shows the given photo.
     ///
     /// The photo size is chosen based on the scale factor and re-evaluated

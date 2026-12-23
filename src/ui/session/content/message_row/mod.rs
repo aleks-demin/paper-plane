@@ -431,9 +431,7 @@ impl Row {
             );
 
             // TODO: Support more message types in the future
-            is_text_message
-                && message.can_be_edited()
-                && message.chat_().can_send_messages()
+            is_text_message && message.can_be_edited() && message.chat_().can_send_messages()
         } else {
             false
         }

@@ -197,6 +197,26 @@ messagebubble.outgoing messagereply label.message {
   color: @window_fg_color;
 }
 
+messagebubble .messagequote {
+  background-color: alpha(@accent_bg_color, 0.12);
+  border-left: 3px solid @accent_bg_color;
+  border-radius: 6px;
+  padding: 3px 6px;
+  margin: 2px 0;
+}
+
+messagebubble .messagequote:dir(rtl) {
+  border-left: none;
+  border-right: 3px solid @accent_bg_color;
+}
+
+messagebubble .messagecode {
+  background-color: alpha(currentColor, 0.08);
+  border-radius: 6px;
+  padding: 3px 6px;
+  margin: 2px 0;
+}
+
 messagebubble messageindicators {
   opacity: 0.7;
 }
@@ -408,10 +428,20 @@ mediadownloadbutton:active {
 messagebubble.media mediapicture {
   min-width: 150px;
   min-height: 100px;
-  /* Negate margins to achieve 1px padding with the message bubble */
-  margin: -5px -8px;
   /* Message bubble border-radius (15px) - padding (1px)  */
   border-radius: 14px;
+}
+
+/* Negate margins to achieve 1px padding with the message bubble */
+messagebubble.media .media-spoiler {
+  margin: -5px -8px;
+  border-radius: 14px;
+}
+
+messagebubble.media.with-reply .media-spoiler {
+  margin-top: 3px;
+  border-top-right-radius: 0;
+  border-top-left-radius: 0;
 }
 
 messagebubble.media.with-reply mediapicture,
@@ -419,7 +449,6 @@ messagebubble.location.with-reply map,
 messagebubble.venue.with-reply map {
   border-top-right-radius: 0;
   border-top-left-radius: 0;
-  margin-top: 3px;
 }
 
 messagebubble.media:not(.with-label) messagereactions {
@@ -453,7 +482,12 @@ messagebubble.document .file.with-thumbnail:active > overlay > picture {
 messagebubble.media.with-label mediapicture {
   border-bottom-right-radius: 0;
   border-bottom-left-radius: 0;
+}
+
+messagebubble.media.with-label .media-spoiler {
   margin-bottom: 6px;
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 0;
 }
 
 messagebubble.media mediaalbumgrid {
@@ -470,45 +504,55 @@ messagebubble.media.with-label mediaalbumgrid {
 }
 
 messagebubble.media mediaalbumgrid mediapicture {
-  margin: 0;
   min-width: 0;
   min-height: 0;
   border-radius: 0;
 }
 
-messagebubble.media.with-reply mediaalbumgrid mediapicture {
+messagebubble.media mediaalbumgrid .media-spoiler {
+  margin: 0;
+  border-radius: 0;
+}
+
+messagebubble.media.with-reply mediaalbumgrid .media-spoiler {
   margin-top: 0;
 }
 
-messagebubble.media.with-label mediaalbumgrid mediapicture {
+messagebubble.media.with-label mediaalbumgrid .media-spoiler {
   margin-bottom: 0;
 }
 
 /* Rounded corners on the tiles at the edges of the album */
-messagebubble.media mediaalbumgrid .edge-top.edge-left mediapicture {
+messagebubble.media mediaalbumgrid .edge-top.edge-left mediapicture,
+messagebubble.media mediaalbumgrid .edge-top.edge-left .media-spoiler {
   border-top-left-radius: 14px;
 }
 
-messagebubble.media mediaalbumgrid .edge-top.edge-right mediapicture {
+messagebubble.media mediaalbumgrid .edge-top.edge-right mediapicture,
+messagebubble.media mediaalbumgrid .edge-top.edge-right .media-spoiler {
   border-top-right-radius: 14px;
 }
 
-messagebubble.media mediaalbumgrid .edge-bottom.edge-left mediapicture {
+messagebubble.media mediaalbumgrid .edge-bottom.edge-left mediapicture,
+messagebubble.media mediaalbumgrid .edge-bottom.edge-left .media-spoiler {
   border-bottom-left-radius: 14px;
 }
 
-messagebubble.media mediaalbumgrid .edge-bottom.edge-right mediapicture {
+messagebubble.media mediaalbumgrid .edge-bottom.edge-right mediapicture,
+messagebubble.media mediaalbumgrid .edge-bottom.edge-right .media-spoiler {
   border-bottom-right-radius: 14px;
 }
 
 /* The album is not flush with the bubble when a reply or a caption is
    above or below it, so its top or bottom tiles have square corners */
-messagebubble.media.with-reply mediaalbumgrid .edge-top mediapicture {
+messagebubble.media.with-reply mediaalbumgrid .edge-top mediapicture,
+messagebubble.media.with-reply mediaalbumgrid .edge-top .media-spoiler {
   border-top-right-radius: 0;
   border-top-left-radius: 0;
 }
 
-messagebubble.media.with-label mediaalbumgrid .edge-bottom mediapicture {
+messagebubble.media.with-label mediaalbumgrid .edge-bottom mediapicture,
+messagebubble.media.with-label mediaalbumgrid .edge-bottom .media-spoiler {
   border-bottom-right-radius: 0;
   border-bottom-left-radius: 0;
 }
@@ -526,6 +570,10 @@ messagesticker messageindicators,
   opacity: 1; /* Reset opacity from message bubble */
   border-radius: 9999px;
   padding: 2px 6px;
+}
+
+.osd-indicator {
+  margin: 5px 8px;
 }
 
 messageindicators,

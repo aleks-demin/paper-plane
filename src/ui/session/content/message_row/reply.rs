@@ -7,6 +7,7 @@ use glib::ParamSpec;
 use glib::Properties;
 use glib::Value;
 use gtk::glib;
+use gtk::pango;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
@@ -42,8 +43,7 @@ mod imp {
         pub(super) labels_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub(super) sender_label: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub(super) message_label: TemplateChild<gtk::Label>,
+        pub(super) message_label: RefCell<Option<ui::SpoilerLabel>>,
     }
 
     #[glib::object_subclass]
@@ -80,7 +80,16 @@ mod imp {
 
             let obj = self.obj();
 
-            self.message_label.set_label(&gettext("Loading…"));
+            let message_label = ui::SpoilerLabel::new();
+            let inner = message_label.inner();
+            inner.set_ellipsize(pango::EllipsizeMode::End);
+            inner.set_xalign(0.0);
+            inner.set_single_line_mode(true);
+            message_label.add_label_class("message");
+            message_label.add_label_class("small-body");
+            self.labels_box.append(&message_label);
+            message_label.set_plain_text(Some(&gettext("Loading…")));
+            self.message_label.replace(Some(message_label));
 
             let gesture = gtk::GestureClick::new();
             gesture.connect_released(clone!(
@@ -156,7 +165,9 @@ impl MessageReply {
                         imp.is_resolved.set(true);
                     }
                     Ok(None) => {
-                        imp.message_label.set_label(&gettext("Deleted message"));
+                        if let Some(label) = imp.message_label.borrow().as_ref() {
+                            label.set_plain_text(Some(&gettext("Deleted message")));
+                        }
                         imp.is_resolved.set(true);
                     }
                     // A transient error (e.g. no network connection). The fetch
@@ -172,7 +183,9 @@ impl MessageReply {
     }
 
     pub(crate) fn set_max_char_width(&self, n_chars: i32) {
-        self.imp().message_label.set_max_width_chars(n_chars);
+        if let Some(label) = self.imp().message_label.borrow().as_ref() {
+            label.inner().set_max_width_chars(n_chars);
+        }
         self.imp().sender_label.set_max_width_chars(n_chars);
     }
 
@@ -255,7 +268,9 @@ impl MessageReply {
 
         // Set content label expression
 
-        let caption = strings::message_content(replied_message.clone().as_ref());
-        imp.message_label.set_label(&caption);
+        let caption = strings::message_content_preview(replied_message);
+        if let Some(label) = imp.message_label.borrow().as_ref() {
+            label.set_preview(&caption);
+        }
     }
 }

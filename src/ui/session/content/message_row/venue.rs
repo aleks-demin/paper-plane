@@ -10,6 +10,7 @@ use gtk::CompositeTemplate;
 use ui::MessageBaseExt;
 
 use crate::model;
+use crate::rich_text::RichText;
 use crate::ui;
 
 mod imp {
@@ -170,7 +171,8 @@ impl MessageVenue {
                 imp.map.center_marker(16.0);
 
                 imp.title_label.set_text(&venue.title);
-                imp.message_bubble.set_label(venue.address);
+                imp.message_bubble
+                    .set_rich_text(RichText::from_plain_text(venue.address));
             }
             _ => unreachable!(),
         }

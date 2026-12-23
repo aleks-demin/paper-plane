@@ -9,9 +9,10 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
+use crate::rich_text;
+use crate::rich_text::RichText;
 use crate::ui;
 use crate::ui::MessageBaseExt;
-use crate::utils;
 
 mod imp {
     use super::*;
@@ -95,27 +96,27 @@ impl ui::MessageBaseExt for MessageText {
         if let Some(message) = message.downcast_ref::<model::Message>() {
             imp.message_bubble.update_from_message(message, false);
 
-            // Set content label expression
+            // Set content rich-text expression
             let text_binding = model::Message::this_expression("content")
-                .chain_closure::<String>(closure!(
+                .chain_closure::<model::BoxedRichText>(closure!(
                     |_: model::Message, content: model::BoxedMessageContent| {
-                        format_message_content_text(content.0)
+                        model::BoxedRichText(format_message_content_rich_text(content.0))
                     }
                 ))
-                .bind(&*imp.message_bubble, "label", Some(message));
+                .bind(&*imp.message_bubble, "rich-text", Some(message));
             bindings.push(text_binding);
         } else if let Some(sponsored_message) = message.downcast_ref::<model::SponsoredMessage>() {
             imp.message_bubble
                 .update_from_sponsored_message(sponsored_message);
 
-            // Set content label expression
+            // Set content rich-text expression
             let text_binding = model::SponsoredMessage::this_expression("content")
-                .chain_closure::<String>(closure!(
+                .chain_closure::<model::BoxedRichText>(closure!(
                     |_: model::SponsoredMessage, content: model::BoxedMessageContent| {
-                        format_message_content_text(content.0)
+                        model::BoxedRichText(format_message_content_rich_text(content.0))
                     }
                 ))
-                .bind(&*imp.message_bubble, "label", Some(sponsored_message));
+                .bind(&*imp.message_bubble, "rich-text", Some(sponsored_message));
             bindings.push(text_binding);
         } else {
             unreachable!("Unexpected message type: {:?}", message);
@@ -126,11 +127,9 @@ impl ui::MessageBaseExt for MessageText {
     }
 }
 
-fn format_message_content_text(content: tdlib::enums::MessageContent) -> String {
+fn format_message_content_rich_text(content: tdlib::enums::MessageContent) -> RichText {
     match content {
-        tdlib::enums::MessageContent::MessageText(content) => {
-            utils::parse_formatted_text(content.text)
-        }
-        _ => format!("<i>{}</i>", gettext("This message is unsupported")),
+        tdlib::enums::MessageContent::MessageText(content) => rich_text::parse(&content.text),
+        _ => RichText::from_italic_text(gettext("This message is unsupported")),
     }
 }

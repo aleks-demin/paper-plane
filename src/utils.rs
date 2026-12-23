@@ -81,84 +81,8 @@ pub(crate) fn linkify(text: &str) -> String {
     }
 }
 
-pub(crate) fn convert_to_markup(text: String, entity: &tdlib::enums::TextEntityType) -> String {
-    use tdlib::enums::TextEntityType::*;
-
-    match entity {
-        Url => format!("<a href='{}'>{}</a>", linkify(&text), text),
-        EmailAddress => format!("<a href='mailto:{text}'>{text}</a>"),
-        PhoneNumber => format!("<a href='tel:{text}'>{text}</a>"),
-        Bold => format!("<b>{text}</b>"),
-        Italic => format!("<i>{text}</i>"),
-        Underline => format!("<u>{text}</u>"),
-        Strikethrough => format!("<s>{text}</s>"),
-        Code | Pre | PreCode(_) => format!("<tt>{text}</tt>"),
-        TextUrl(data) => format!("<a href='{}'>{}</a>", escape(&data.url), text),
-        _ => text,
-    }
-}
-
 pub(crate) fn parse_formatted_text(formatted_text: tdlib::types::FormattedText) -> String {
-    let mut entities = formatted_text.entities.iter();
-    let mut entity = entities.next();
-    let mut output = String::new();
-    let mut buffer = String::new();
-    let mut is_inside_entity = false;
-
-    // This is the offset in utf16 code units of the text to parse. We need this variable
-    // because tdlib stores the offset and length parameters as utf16 code units instead
-    // of regular code points.
-    let mut code_units_offset = 0;
-
-    for c in formatted_text.text.chars() {
-        if !is_inside_entity
-            && entity.is_some()
-            && code_units_offset >= entity.unwrap().offset as usize
-        {
-            is_inside_entity = true;
-
-            if !buffer.is_empty() {
-                output.push_str(&escape(&buffer));
-                buffer = String::new();
-            }
-        }
-
-        buffer.push(c);
-        code_units_offset += c.len_utf16();
-
-        if let Some(entity_) = entity {
-            if code_units_offset >= (entity_.offset + entity_.length) as usize {
-                buffer = escape(&buffer);
-
-                entity = loop {
-                    let entity = entities.next();
-
-                    // Handle eventual nested entities
-                    match entity {
-                        Some(entity) => {
-                            if entity.offset == entity_.offset {
-                                buffer = convert_to_markup(buffer, &entity.r#type);
-                            } else {
-                                break Some(entity);
-                            }
-                        }
-                        None => break None,
-                    }
-                };
-
-                output.push_str(&convert_to_markup(buffer, &entity_.r#type));
-                buffer = String::new();
-                is_inside_entity = false;
-            }
-        }
-    }
-
-    // Add the eventual leftovers from the buffer to the output
-    if !buffer.is_empty() {
-        output.push_str(&escape(&buffer));
-    }
-
-    output
+    crate::rich_text::parse(&formatted_text).to_markup()
 }
 
 pub(crate) fn human_friendly_duration(mut seconds: i32) -> String {

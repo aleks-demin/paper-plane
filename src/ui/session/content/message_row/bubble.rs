@@ -10,6 +10,7 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
+use crate::rich_text::RichText;
 use crate::ui;
 use crate::utils;
 
@@ -76,7 +77,9 @@ mod imp {
                     glib::ParamSpecObject::builder::<gtk::Widget>("prefix")
                         .write_only()
                         .build(),
-                    glib::ParamSpecString::builder("label").write_only().build(),
+                    glib::ParamSpecBoxed::builder::<model::BoxedRichText>("rich-text")
+                        .write_only()
+                        .build(),
                     glib::ParamSpecObject::builder::<gtk::Widget>("suffix")
                         .write_only()
                         .build(),
@@ -89,7 +92,9 @@ mod imp {
 
             match pspec.name() {
                 "prefix" => obj.set_prefix(value.get().unwrap()),
-                "label" => obj.set_label(value.get().unwrap()),
+                "rich-text" => {
+                    obj.set_rich_text(value.get::<model::BoxedRichText>().unwrap().0.clone())
+                }
                 "suffix" => obj.set_suffix(value.get().unwrap()),
                 _ => unimplemented!(),
             }
@@ -247,16 +252,16 @@ impl MessageBubble {
         self.imp().prefix_bin.set_child(prefix);
     }
 
-    pub(crate) fn set_label(&self, label: String) {
+    pub(crate) fn set_rich_text(&self, rich_text: RichText) {
         let imp = self.imp();
 
-        if label.is_empty() {
-            imp.message_label.set_label(String::new());
+        if rich_text.is_empty() {
+            imp.message_label.set_rich_text(RichText::default());
             imp.message_label.set_visible(false);
 
             self.remove_css_class("with-label");
         } else {
-            imp.message_label.set_label(label);
+            imp.message_label.set_rich_text(rich_text);
             imp.message_label.set_visible(true);
 
             self.add_css_class("with-label");
@@ -292,11 +297,10 @@ impl MessageBubble {
     fn update_indicators_position(&self) {
         let imp = self.imp();
 
-        if imp.message_label.label().is_empty() && imp.message_label.indicators().is_some() {
+        if imp.message_label.is_empty() && imp.message_label.indicators().is_some() {
             imp.message_label.set_indicators(None);
             imp.overlay.add_overlay(&*imp.indicators);
-        } else if !imp.message_label.label().is_empty() && imp.message_label.indicators().is_none()
-        {
+        } else if !imp.message_label.is_empty() && imp.message_label.indicators().is_none() {
             imp.overlay.remove_overlay(&*imp.indicators);
             imp.message_label
                 .set_indicators(Some(imp.indicators.clone()));

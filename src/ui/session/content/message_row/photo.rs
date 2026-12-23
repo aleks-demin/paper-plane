@@ -9,9 +9,9 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
+use crate::rich_text;
 use crate::ui;
 use crate::ui::MessageBaseExt;
-use crate::utils;
 
 mod imp {
     use super::*;
@@ -111,17 +111,17 @@ impl ui::MessageBaseExt for MessagePhoto {
 
         // Setup caption expression
         let caption_binding = model::Message::this_expression("content")
-            .chain_closure::<String>(closure!(
+            .chain_closure::<model::BoxedRichText>(closure!(
                 |_: model::Message, content: model::BoxedMessageContent| {
                     log::debug!("Photo caption closure evaluating content={:?}", content.0);
                     if let tdlib::enums::MessageContent::MessagePhoto(data) = content.0 {
-                        utils::parse_formatted_text(data.caption)
+                        model::BoxedRichText(rich_text::parse(&data.caption))
                     } else {
                         unreachable!();
                     }
                 }
             ))
-            .bind(&*imp.message_bubble, "label", Some(message));
+            .bind(&*imp.message_bubble, "rich-text", Some(message));
         imp.binding.replace(Some(caption_binding));
 
         // Load photo
@@ -145,6 +145,7 @@ impl MessagePhoto {
             let session = message.chat_().session_();
             self.imp().photo_tile.set_message(message);
             self.imp().photo_tile.set_photo(&session, &data.photo);
+            self.imp().photo_tile.set_has_spoiler(data.has_spoiler);
         }
     }
 }

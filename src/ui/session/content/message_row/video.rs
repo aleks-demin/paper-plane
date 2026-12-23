@@ -9,9 +9,9 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
+use crate::rich_text;
 use crate::ui;
 use crate::ui::MessageBaseExt;
-use crate::utils;
 
 mod imp {
     use super::*;
@@ -111,21 +111,21 @@ impl ui::MessageBaseExt for MessageVideo {
 
         // Setup caption expression
         let caption_binding = model::Message::this_expression("content")
-            .chain_closure::<String>(closure!(
+            .chain_closure::<model::BoxedRichText>(closure!(
                 |_: model::Message, content: model::BoxedMessageContent| {
                     log::debug!("Video caption closure evaluating content={:?}", content.0);
                     match content.0 {
                         tdlib::enums::MessageContent::MessageVideo(data) => {
-                            utils::parse_formatted_text(data.caption)
+                            model::BoxedRichText(rich_text::parse(&data.caption))
                         }
                         tdlib::enums::MessageContent::MessageAnimation(data) => {
-                            utils::parse_formatted_text(data.caption)
+                            model::BoxedRichText(rich_text::parse(&data.caption))
                         }
                         _ => unreachable!(),
                     }
                 }
             ))
-            .bind(&*imp.message_bubble, "label", Some(message));
+            .bind(&*imp.message_bubble, "rich-text", Some(message));
         imp.binding.replace(Some(caption_binding));
 
         let handler_id = message.connect_content_notify(clone!(
@@ -157,9 +157,11 @@ impl MessageVideo {
         match content {
             tdlib::enums::MessageContent::MessageAnimation(data) => {
                 video_tile.set_animation(session, &data.animation);
+                video_tile.set_has_spoiler(data.has_spoiler);
             }
             tdlib::enums::MessageContent::MessageVideo(data) => {
                 video_tile.set_video(session, &data.video);
+                video_tile.set_has_spoiler(data.has_spoiler);
             }
             _ => unreachable!(),
         }

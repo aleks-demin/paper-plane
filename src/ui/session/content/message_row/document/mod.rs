@@ -16,6 +16,7 @@ pub(crate) use self::status_indicator::StatusIndicator;
 pub(crate) use super::file_status::FileStatus;
 use crate::model;
 use crate::model::MediaType;
+use crate::rich_text;
 use crate::ui;
 use crate::ui::MessageBaseExt;
 use crate::utils;
@@ -196,8 +197,8 @@ impl MessageDocument {
         if let tdlib::enums::MessageContent::MessageDocument(data) = message.content().0 {
             let imp = self.imp();
 
-            let message_text = utils::parse_formatted_text(data.caption);
-            imp.message_bubble.set_label(message_text);
+            let message_text = rich_text::parse(&data.caption);
+            imp.message_bubble.set_rich_text(message_text);
 
             imp.file_name_label.set_label(&data.document.file_name);
 

@@ -5,6 +5,8 @@ use gtk::glib;
 use crate::i18n::gettext_f;
 use crate::i18n::ngettext_f;
 use crate::model;
+use crate::rich_text::PreviewText;
+use crate::rich_text::SpoilerSpan;
 use crate::types::MessageId;
 use crate::utils;
 
@@ -444,119 +446,172 @@ pub(crate) fn message_sender(sender: &model::MessageSender, use_full_name: bool)
     }
 }
 
+/// Returns the message content as plain text, with spoilers redacted.
 pub(crate) fn message_content(message: &model::Message) -> String {
+    message_content_preview(message).redacted()
+}
+
+/// Returns the message content as preview text, keeping spoiler ranges so
+/// widgets can cover them.
+pub(crate) fn message_content_preview(message: &model::Message) -> PreviewText {
     use tdlib::enums::MessageContent::*;
 
     let sender = message.sender();
     let chat = message.chat_();
 
     match message.content().0 {
-        MessageText(data) => data.text.text,
-        MessageLocation(data) => {
-            if data.live_period > 0 {
-                gettext("Live Location")
-            } else {
-                gettext("Location")
-            }
+        MessageText(data) => PreviewText::from_formatted_text(&data.text),
+        MessageLocation(data) => if data.live_period > 0 {
+            gettext("Live Location")
+        } else {
+            gettext("Location")
         }
-        MessageAnimation(data) => message_animation(&data.caption.text),
+        .into(),
+        MessageAnimation(data) => message_animation(&data.caption),
         MessageAudio(data) => {
-            message_audio(&data.audio.title, &data.audio.performer, &data.caption.text)
+            message_audio(&data.audio.title, &data.audio.performer, &data.caption)
         }
-        MessageDocument(data) => message_document(&data.document.file_name, &data.caption.text),
-        MessagePhoto(data) => message_photo(&data.caption.text),
-        MessageExpiredPhoto => gettext("Photo has expired"),
-        MessageSticker(data) => message_sticker(&data.sticker.emoji),
-        MessageVideo(data) => message_video(&data.caption.text),
-        MessageExpiredVideo => gettext("Video has expired"),
-        MessageVideoNote(_) => gettext("Video Message"),
-        MessageVoiceNote(data) => message_voice_note(&data.caption.text),
-        MessageAnimatedEmoji(data) => data.emoji,
-        MessageDice(data) => data.emoji,
+        MessageDocument(data) => message_document(&data.document.file_name, &data.caption),
+        MessagePhoto(data) => message_photo(&data.caption),
+        MessageExpiredPhoto => gettext("Photo has expired").into(),
+        MessageSticker(data) => message_sticker(&data.sticker.emoji).into(),
+        MessageVideo(data) => message_video(&data.caption),
+        MessageExpiredVideo => gettext("Video has expired").into(),
+        MessageVideoNote(_) => gettext("Video Message").into(),
+        MessageVoiceNote(data) => message_voice_note(&data.caption),
+        MessageAnimatedEmoji(data) => data.emoji.into(),
+        MessageDice(data) => data.emoji.into(),
         MessageCall(data) => message_call(
             &data.discard_reason,
             data.is_video,
             data.duration,
             message.is_outgoing(),
-        ),
-        MessageBasicGroupChatCreate(data) => message_basic_group_chat_create(&data.title, &sender),
-        MessageSupergroupChatCreate(data) => {
-            message_supergroup_chat_create(&data.title, &chat, &sender)
+        )
+        .into(),
+        MessageBasicGroupChatCreate(data) => {
+            message_basic_group_chat_create(&data.title, &sender).into()
         }
-        MessageChatChangeTitle(data) => message_chat_change_title(&data.title, &chat, &sender),
-        MessageChatChangePhoto(_) => message_chat_change_photo(&chat, &sender),
-        MessageChatDeletePhoto => message_chat_delete_photo(&chat, &sender),
+        MessageSupergroupChatCreate(data) => {
+            message_supergroup_chat_create(&data.title, &chat, &sender).into()
+        }
+        MessageChatChangeTitle(data) => {
+            message_chat_change_title(&data.title, &chat, &sender).into()
+        }
+        MessageChatChangePhoto(_) => message_chat_change_photo(&chat, &sender).into(),
+        MessageChatDeletePhoto => message_chat_delete_photo(&chat, &sender).into(),
         MessageChatAddMembers(data) => {
             let added_users = data
                 .member_user_ids
                 .into_iter()
                 .map(|id| chat.session_().user(id))
                 .collect::<Vec<_>>();
-            message_chat_add_members(&sender, &added_users)
+            message_chat_add_members(&sender, &added_users).into()
         }
-        MessageChatJoinByLink => message_chat_join_by_link(&sender),
-        MessageChatJoinByRequest => message_chat_join_by_request(&sender),
+        MessageChatJoinByLink => message_chat_join_by_link(&sender).into(),
+        MessageChatJoinByRequest => message_chat_join_by_request(&sender).into(),
         MessageChatDeleteMember(data) => {
             let deleted_user = chat.session_().user(data.user_id);
-            message_chat_delete_member(&deleted_user, &sender)
+            message_chat_delete_member(&deleted_user, &sender).into()
         }
-        MessagePinMessage(data) => message_pin_message(data.message_id, &chat, &sender),
+        MessagePinMessage(data) => message_pin_message(data.message_id, &chat, &sender).into(),
         MessageScreenshotTaken => gettext_f(
             "{sender} took a screenshot!",
             &[("sender", &message_sender(&sender, true))],
-        ),
-        MessageGameScore(data) => message_game_score(&data, &chat, &sender),
-        MessageContactRegistered => message_contact_registered(&sender),
-        MessageVenue(data) => gettext_f("Location, {venue}", &[("venue", &data.venue.title)]),
-        _ => gettext("Unsupported Message"),
+        )
+        .into(),
+        MessageGameScore(data) => message_game_score(&data, &chat, &sender).into(),
+        MessageContactRegistered => message_contact_registered(&sender).into(),
+        MessageVenue(data) => {
+            gettext_f("Location, {venue}", &[("venue", &data.venue.title)]).into()
+        }
+        _ => gettext("Unsupported Message").into(),
     }
 }
 
-fn message_animation(caption: &str) -> String {
-    if caption.is_empty() {
-        gettext("GIF")
+fn preview_with_caption(
+    msgid: &str,
+    args: &[(&str, &str)],
+    caption: &tdlib::types::FormattedText,
+) -> PreviewText {
+    const CAPTION_MARKER: &str = "\u{E000}";
+
+    let caption_preview = PreviewText::from_formatted_text(caption);
+    let mut all_args = args.to_vec();
+    all_args.push(("caption", CAPTION_MARKER));
+
+    let text = gettext_f(msgid, &all_args);
+    let Some(pos) = text.find(CAPTION_MARKER) else {
+        return PreviewText {
+            text: text.replace(CAPTION_MARKER, &caption_preview.text),
+            spoiler_spans: Vec::new(),
+        };
+    };
+
+    let mut result = text;
+    result.replace_range(pos..pos + CAPTION_MARKER.len(), &caption_preview.text);
+    let spoiler_spans = caption_preview
+        .spoiler_spans
+        .into_iter()
+        .map(|span| SpoilerSpan {
+            start: span.start + pos,
+            end: span.end + pos,
+        })
+        .collect();
+
+    PreviewText {
+        text: result,
+        spoiler_spans,
+    }
+}
+
+fn message_animation(caption: &tdlib::types::FormattedText) -> PreviewText {
+    if caption.text.is_empty() {
+        gettext("GIF").into()
     } else {
-        gettext_f("GIF, {caption}", &[("caption", caption)])
+        preview_with_caption("GIF, {caption}", &[], caption)
     }
 }
 
-fn message_audio(title: &str, performer: &str, caption: &str) -> String {
-    if caption.is_empty() {
+fn message_audio(
+    title: &str,
+    performer: &str,
+    caption: &tdlib::types::FormattedText,
+) -> PreviewText {
+    if caption.text.is_empty() {
         // Translators: This is an audio with the title and performer
         gettext_f(
             "{title} – {performer}",
             &[("title", title), ("performer", performer)],
         )
+        .into()
     } else {
         // Translators: This is an audio with the caption
-        gettext_f(
+        preview_with_caption(
             "{title} – {performer}, {caption}",
-            &[
-                ("title", title),
-                ("performer", performer),
-                ("caption", caption),
-            ],
+            &[("title", title), ("performer", performer)],
+            caption,
         )
     }
 }
 
-fn message_document(file_name: &str, caption: &str) -> String {
-    if caption.is_empty() {
+fn message_document(file_name: &str, caption: &tdlib::types::FormattedText) -> PreviewText {
+    if caption.text.is_empty() {
         file_name.into()
     } else {
         // Translators: This is a file with the caption
-        gettext_f(
+        preview_with_caption(
             "{file_name}, {caption}",
-            &[("file_name", file_name), ("caption", caption)],
+            &[("file_name", file_name)],
+            caption,
         )
     }
 }
 
-fn message_photo(caption: &str) -> String {
-    if caption.is_empty() {
-        gettext("Photo")
+fn message_photo(caption: &tdlib::types::FormattedText) -> PreviewText {
+    if caption.text.is_empty() {
+        gettext("Photo").into()
     } else {
-        gettext_f("Photo, {caption}", &[("caption", caption)])
+        preview_with_caption("Photo, {caption}", &[], caption)
     }
 }
 
@@ -565,19 +620,19 @@ fn message_sticker(emoji: &str) -> String {
     gettext_f("{emoji} Sticker", &[("emoji", emoji)])
 }
 
-fn message_video(caption: &str) -> String {
-    if caption.is_empty() {
-        gettext("Video")
+fn message_video(caption: &tdlib::types::FormattedText) -> PreviewText {
+    if caption.text.is_empty() {
+        gettext("Video").into()
     } else {
-        gettext_f("Video, {caption}", &[("caption", caption)])
+        preview_with_caption("Video, {caption}", &[], caption)
     }
 }
 
-fn message_voice_note(caption: &str) -> String {
-    if caption.is_empty() {
-        gettext("Voice Message")
+fn message_voice_note(caption: &tdlib::types::FormattedText) -> PreviewText {
+    if caption.text.is_empty() {
+        gettext("Voice Message").into()
     } else {
-        gettext_f("Voice Message, {caption}", &[("caption", caption)])
+        preview_with_caption("Voice Message, {caption}", &[], caption)
     }
 }
 

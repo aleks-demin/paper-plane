@@ -176,18 +176,21 @@ impl MessageMediaAlbum {
                 let tile = ui::MediaPhotoTile::default();
                 tile.set_message(message);
                 tile.set_photo(session, &data.photo);
+                tile.set_has_spoiler(data.has_spoiler);
                 tile.upcast()
             }
             tdlib::enums::MessageContent::MessageVideo(data) => {
                 let tile = ui::MediaVideoTile::default();
                 tile.set_message(message);
                 tile.set_video(session, &data.video);
+                tile.set_has_spoiler(data.has_spoiler);
                 tile.upcast()
             }
             tdlib::enums::MessageContent::MessageAnimation(data) => {
                 let tile = ui::MediaVideoTile::default();
                 tile.set_message(message);
                 tile.set_animation(session, &data.animation);
+                tile.set_has_spoiler(data.has_spoiler);
                 tile.upcast()
             }
             // Albums only contain photos, videos and animations, but a
@@ -281,7 +284,7 @@ impl MessageMediaAlbum {
 
         imp.album.replace(Some(album.clone()));
 
-        imp.message_bubble.set_label(album.caption());
+        imp.message_bubble.set_rich_text(album.caption());
 
         self.render_album(album);
 
@@ -294,7 +297,7 @@ impl MessageMediaAlbum {
             move |store, position, removed, added| {
                 // The caption may be on any message of the album, so it must
                 // be re-read whenever the album changes.
-                obj.imp().message_bubble.set_label(album.caption());
+                obj.imp().message_bubble.set_rich_text(album.caption());
 
                 let is_append = removed == 0 && position + added == store.n_items();
 

@@ -1,4 +1,5 @@
 use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use gettextrs::gettext;
@@ -6,12 +7,14 @@ use glib::clone;
 use glib::closure;
 use gtk::gdk;
 use gtk::glib;
+use gtk::pango;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::expressions;
 use crate::model;
+use crate::rich_text::PreviewText;
 use crate::strings;
 use crate::ui;
 use crate::utils;
@@ -37,7 +40,8 @@ mod imp {
         #[template_child]
         pub(super) minithumbnail: TemplateChild<ui::SidebarMiniThumbnail>,
         #[template_child]
-        pub(super) subtitle_label: TemplateChild<gtk::Inscription>,
+        pub(super) subtitle_label_box: TemplateChild<gtk::Box>,
+        pub(super) subtitle_label: RefCell<Option<ui::SpoilerLabel>>,
         #[template_child]
         pub(super) status_stack: TemplateChild<gtk::Stack>,
         #[template_child]
@@ -141,6 +145,17 @@ mod imp {
             self.parent_constructed();
 
             let obj = &*self.obj();
+
+            let subtitle_label = ui::SpoilerLabel::new();
+            let inner = subtitle_label.inner();
+            inner.set_ellipsize(pango::EllipsizeMode::End);
+            inner.set_xalign(0.0);
+            inner.set_single_line_mode(true);
+            subtitle_label.set_hexpand(true);
+            subtitle_label.set_valign(gtk::Align::Center);
+            subtitle_label.add_label_class("small-body");
+            self.subtitle_label_box.append(&subtitle_label);
+            self.subtitle_label.replace(Some(subtitle_label));
 
             obj.setup_expressions();
             obj.create_signal_groups();
@@ -524,26 +539,30 @@ impl Row {
         if let Some(item) = self.item() {
             let imp = self.imp();
             let chat = item.chat_();
-            let label = &imp.subtitle_label;
+            let subtitle_label = imp.subtitle_label.borrow();
+            let Some(label) = subtitle_label.as_ref() else {
+                return;
+            };
 
             if let Some(actions) = chat.actions().last().map(|a| strings::chat_action(&a)) {
-                label.set_text(Some(&actions));
-                label.remove_css_class("dim-label");
-                label.add_css_class("accent");
+                label.set_plain_text(Some(&actions));
+                label.remove_label_class("dim-label");
+                label.add_label_class("accent");
             } else if let Some(draft_message) =
                 chat.draft_message().map(|d| draft_message_text(d.0))
             {
-                label.set_text(Some(&draft_message));
-                label.add_css_class("dim-label");
-                label.remove_css_class("accent");
-            } else if let Some(last_message) =
-                chat.last_message().map(|m| strings::message_content(&m))
+                label.set_preview(&draft_message);
+                label.add_label_class("dim-label");
+                label.remove_label_class("accent");
+            } else if let Some(last_message) = chat
+                .last_message()
+                .map(|m| strings::message_content_preview(&m))
             {
-                label.set_text(Some(&last_message));
-                label.add_css_class("dim-label");
-                label.remove_css_class("accent");
+                label.set_preview(&last_message);
+                label.add_label_class("dim-label");
+                label.remove_label_class("accent");
             } else {
-                label.set_text(None);
+                label.set_plain_text(None);
             }
         }
     }
@@ -713,12 +732,14 @@ fn message_thumbnail_texture(message: model::Message) -> Option<gdk::Texture> {
     })
 }
 
-fn draft_message_text(message: tdlib::types::DraftMessage) -> String {
+fn draft_message_text(message: tdlib::types::DraftMessage) -> PreviewText {
     match message.input_message_text {
-        tdlib::enums::InputMessageContent::InputMessageText(data) => data.text.text,
+        tdlib::enums::InputMessageContent::InputMessageText(data) => {
+            PreviewText::from_formatted_text(&data.text)
+        }
         other => {
             log::warn!("Unexpected draft message type: {other:?}");
-            String::new()
+            PreviewText::default()
         }
     }
 }

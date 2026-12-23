@@ -885,7 +885,10 @@ impl ChatHistory {
             };
 
             imp.jump_stack.borrow_mut().push(position);
-            log::debug!("Jump stack pushed (len = {})", imp.jump_stack.borrow().len());
+            log::debug!(
+                "Jump stack pushed (len = {})",
+                imp.jump_stack.borrow().len()
+            );
 
             // If the message is already loaded, the history doesn't need to
             // be reloaded around it: re-anchor at it and scroll to it. This
@@ -933,10 +936,7 @@ impl ChatHistory {
             async move {
                 if let Err(e) = tdlib::functions::get_chat(chat_id, client_id).await {
                     log::warn!("Failed to download chat {chat_id}: {:?}", e);
-                    utils::show_toast(
-                        &obj,
-                        gettext("Can't open the chat of the replied message"),
-                    );
+                    utils::show_toast(&obj, gettext("Can't open the chat of the replied message"));
                     return;
                 }
 

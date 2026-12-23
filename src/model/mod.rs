@@ -192,6 +192,10 @@ pub(crate) struct BoxedBlockList(pub(crate) BlockList);
 pub(crate) struct BoxedFormattedText(pub(crate) FormattedText);
 
 #[derive(Clone, Debug, PartialEq, glib::Boxed)]
+#[boxed_type(name = "BoxedRichText", nullable)]
+pub(crate) struct BoxedRichText(pub(crate) crate::rich_text::RichText);
+
+#[derive(Clone, Debug, PartialEq, glib::Boxed)]
 #[boxed_type(name = "BoxedMessageContent")]
 pub(crate) struct BoxedMessageContent(pub(crate) MessageContent);
 impl Default for BoxedMessageContent {

@@ -14,9 +14,9 @@ use super::MediaDownloadButton;
 use super::MediaLoader;
 use crate::model;
 use crate::model::MediaType;
+use crate::rich_text;
 use crate::ui;
 use crate::ui::session::playback_manager;
-use crate::utils;
 
 mod imp {
     use super::*;
@@ -202,7 +202,7 @@ impl MessageVoiceNote {
                 imp.duration_label
                     .set_text(&format_duration(voice_note.duration));
                 imp.message_bubble
-                    .set_label(utils::parse_formatted_text(td_message.caption));
+                    .set_rich_text(rich_text::parse(&td_message.caption));
 
                 imp.play_when_downloaded.set(false);
                 imp.loader.bind(
