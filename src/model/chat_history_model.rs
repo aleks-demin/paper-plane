@@ -3,10 +3,12 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 
 use gio::prelude::*;
 use gio::subclass::prelude::*;
 use glib::clone;
+use glib::subclass::Signal;
 use gtk::gio;
 use gtk::glib;
 use thiserror::Error;
@@ -22,6 +24,26 @@ const MAX_NEWER_MESSAGES: i32 = 99;
 /// around the anchor. The rest of the request limit is filled with older
 /// messages, so that the window is balanced.
 const AROUND_NEWER_MESSAGES: i32 = 50;
+
+/// How a history page is fetched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FetchMode {
+    /// Only read TDLib's local database. Used for the first paint.
+    LocalOnly,
+    /// Read the local database first; ask the server only if it has nothing.
+    LocalThenRemote,
+}
+
+/// The outcome of loading a history page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoadOutcome {
+    /// `n` new messages were loaded.
+    Loaded(usize),
+    /// `LocalOnly` found nothing more locally; `LocalThenRemote` may find more.
+    LocalExhausted,
+    /// The server confirmed there are no more messages in this direction.
+    End,
+}
 
 #[derive(Error, Debug)]
 pub(crate) enum ChatHistoryError {
@@ -62,6 +84,10 @@ mod imp {
         /// Whether all the messages newer than the loaded ones are already in
         /// the list.
         pub(super) at_newest: Cell<bool>,
+        /// Whether the oldest message of the chat was already reached.
+        pub(super) reached_oldest: Cell<bool>,
+        /// Whether the initial fill of this history has finished.
+        pub(super) initial_fill_done: Cell<bool>,
         pub(super) list: RefCell<VecDeque<model::ChatHistoryItem>>,
         /// Messages that arrived while `at_newest` was false. They are added to
         /// the list once the messages newer than the loaded ones are loaded.
@@ -86,6 +112,11 @@ mod imp {
     }
 
     impl ObjectImpl for ChatHistoryModel {
+        fn signals() -> &'static [Signal] {
+            static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| vec![Signal::builder("gap-detected").build()])
+        }
+
         fn dispose(&self) {
             if let Some(chat) = self.chat.upgrade() {
                 for handler in self.handlers.borrow_mut().drain(..) {
@@ -214,18 +245,154 @@ impl ChatHistoryModel {
                     obj.handle_deleted_message(message);
                 }
             )));
+        imp.handlers
+            .borrow_mut()
+            .push(chat.connect_last_message_notify(clone!(
+                #[weak]
+                obj,
+                move |chat| {
+                    let imp = obj.imp();
+
+                    // During the initial fill, or with an empty list,
+                    // `newest_loaded_id` is meaningless.
+                    if !imp.initial_fill_done.get() || !obj.at_newest() {
+                        return;
+                    }
+                    let Some(last) = chat.last_message() else {
+                        return;
+                    };
+                    let Some(newest_loaded) = obj.newest_loaded_id() else {
+                        return;
+                    };
+
+                    if last.id() > newest_loaded && !obj.contains(last.id()) {
+                        // The newest message wasn't delivered through
+                        // `new-message`, so there may be a gap between it and
+                        // the loaded window.
+                        log::debug!(
+                            "Gap detected at the newest end (newest_loaded = {newest_loaded}, last_message = {})",
+                            last.id(),
+                        );
+                        imp.at_newest.set(false);
+                        obj.emit_by_name::<()>("gap-detected", &[]);
+                    }
+                }
+            )));
 
         obj
     }
 
-    /// Loads older messages from this chat history.
+    pub(crate) fn connect_gap_detected<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("gap-detected", true, move |values| {
+            let obj = values[0].get().unwrap();
+            f(&obj);
+            None
+        })
+    }
+
+    /// Fetches a page of messages, preferring TDLib's local database.
     ///
-    /// Returns `true` when more messages can be loaded.
-    pub(crate) async fn load_older_messages(&self, limit: i32) -> Result<bool, ChatHistoryError> {
+    /// The outer error is a TDLib failure. The inner error is a `LoadOutcome`
+    /// other than `Loaded`.
+    async fn fetch_page(
+        &self,
+        from: MessageId,
+        offset: i32,
+        limit: i32,
+        mode: FetchMode,
+        keep: impl Fn(&model::Message) -> bool,
+    ) -> Result<Result<Vec<model::Message>, LoadOutcome>, ChatHistoryError> {
+        let chat = self.chat();
+        let filter = |messages: Vec<model::Message>| -> Vec<model::Message> {
+            messages.into_iter().filter(|m| keep(m)).collect()
+        };
+
+        let local = filter(
+            chat.get_chat_history(from, offset, limit, true)
+                .await
+                .map_err(ChatHistoryError::Tdlib)?,
+        );
+        if !local.is_empty() {
+            return Ok(Ok(local));
+        }
+        if mode == FetchMode::LocalOnly {
+            return Ok(Err(LoadOutcome::LocalExhausted));
+        }
+
+        let remote = filter(
+            chat.get_chat_history(from, offset, limit, false)
+                .await
+                .map_err(ChatHistoryError::Tdlib)?,
+        );
+        Ok(if remote.is_empty() {
+            Err(LoadOutcome::End)
+        } else {
+            Ok(remote)
+        })
+    }
+
+    /// Returns the id of the newest loaded message, taking into account that
+    /// an album row displays its oldest message while newer members of the
+    /// album may already be loaded.
+    fn newest_loaded_id(&self) -> Option<MessageId> {
+        let list = self.imp().list.borrow();
+        let message = list.front()?.message()?;
+
+        Some(match message.media_album() {
+            Some(album) => album.last_message_id().unwrap_or_else(|| message.id()),
+            None => message.id(),
+        })
+    }
+
+    /// Whether the message with the specified id is already loaded in this
+    /// history.
+    fn contains(&self, message_id: MessageId) -> bool {
+        self.find_message_position(message_id).is_some()
+    }
+
+    /// Returns the position of the loaded message closest to the specified id:
+    /// the newest loaded message with an id less than or equal to it,
+    /// otherwise the oldest loaded message.
+    pub(crate) fn nearest_position(&self, message_id: MessageId) -> Option<u32> {
+        let list = self.imp().list.borrow();
+        let mut oldest_position = None;
+
+        for (index, item) in list.iter().enumerate() {
+            if let Some(message) = item.message() {
+                if message.id() <= message_id {
+                    return Some(index as u32);
+                }
+                oldest_position = Some(index as u32);
+            }
+        }
+
+        oldest_position
+    }
+
+    fn mark_at_newest(&self) {
+        let imp = self.imp();
+        if !imp.at_newest.get() {
+            imp.at_newest.set(true);
+            self.flush_pending_new_messages();
+        }
+    }
+
+    /// Loads older messages from this chat history.
+    pub(crate) async fn load_older_messages(
+        &self,
+        limit: i32,
+        mode: FetchMode,
+    ) -> Result<LoadOutcome, ChatHistoryError> {
         let imp = self.imp();
 
         if imp.is_loading_older.get() {
             return Err(ChatHistoryError::AlreadyLoading);
+        }
+        if imp.reached_oldest.get() {
+            return Ok(LoadOutcome::End);
         }
 
         let from_message_id = imp
@@ -237,156 +404,192 @@ impl ChatHistoryModel {
             .map(|m| m.id())
             .unwrap_or(imp.anchor.get());
 
-        log::debug!("load_older_messages: from_message_id = {from_message_id}, limit = {limit}");
+        log::debug!(
+            "load_older_messages: from_message_id = {from_message_id}, limit = {limit}, mode = {mode:?}"
+        );
 
         imp.is_loading_older.set(true);
 
         let result = self
-            .chat()
-            .get_chat_history(from_message_id, 0, limit)
+            .fetch_page(from_message_id, 0, limit, mode, |m| {
+                from_message_id == 0 || m.id() < from_message_id
+            })
             .await;
 
         imp.is_loading_older.set(false);
 
-        let messages = result.map_err(ChatHistoryError::Tdlib)?;
-
-        // Depending on the TDLib version, `getChatHistory` can also return the
-        // message with the id `from_message_id`, which is already in the list.
-        let messages: Vec<model::Message> = messages
-            .into_iter()
-            .filter(|m| from_message_id == 0 || m.id() < from_message_id)
-            .collect();
-
-        if messages.is_empty() {
-            log::debug!("load_older_messages: no messages returned");
-            return Ok(false);
-        }
+        let messages = match result? {
+            Ok(messages) => messages,
+            Err(outcome) => {
+                log::debug!("load_older_messages: outcome = {outcome:?}");
+                if outcome == LoadOutcome::End {
+                    imp.reached_oldest.set(true);
+                }
+                return Ok(outcome);
+            }
+        };
 
         let count = messages.len();
         self.append(messages);
-        log::debug!("load_older_messages: appended {count} messages, more = true");
-        Ok(true)
+        log::debug!("load_older_messages: appended {count} messages");
+        Ok(LoadOutcome::Loaded(count))
     }
 
     /// Loads a window of messages around the anchor of this chat history.
-    pub(crate) async fn load_around_anchor(&self) -> Result<(), ChatHistoryError> {
+    pub(crate) async fn load_around_anchor(
+        &self,
+        mode: FetchMode,
+    ) -> Result<LoadOutcome, ChatHistoryError> {
         let imp = self.imp();
 
         if imp.is_loading_older.get() {
             return Err(ChatHistoryError::AlreadyLoading);
         }
 
+        debug_assert!(
+            imp.list.borrow().is_empty(),
+            "load_around_anchor is only valid on a fresh chat history model"
+        );
+
         let anchor = imp.anchor.get();
 
         log::debug!(
-            "load_around_anchor: anchor = {anchor}, newer_limit = {AROUND_NEWER_MESSAGES}, older_limit = {}",
+            "load_around_anchor: anchor = {anchor}, newer_limit = {AROUND_NEWER_MESSAGES}, older_limit = {}, mode = {mode:?}",
             AROUND_NEWER_MESSAGES * 2,
         );
 
         imp.is_loading_older.set(true);
 
         let result = self
-            .chat()
-            .get_chat_history(anchor, -AROUND_NEWER_MESSAGES, AROUND_NEWER_MESSAGES * 2)
+            .fetch_page(
+                anchor,
+                -AROUND_NEWER_MESSAGES,
+                AROUND_NEWER_MESSAGES * 2,
+                mode,
+                |_| true,
+            )
             .await;
 
         imp.is_loading_older.set(false);
 
-        let messages = result.map_err(ChatHistoryError::Tdlib)?;
+        let messages = match result? {
+            Ok(messages) => messages,
+            Err(outcome) => {
+                if outcome == LoadOutcome::LocalExhausted && mode == FetchMode::LocalOnly {
+                    // The window around the anchor may not be cached, while the
+                    // anchor itself is. Show it instead of making the first
+                    // paint wait for the server.
+                    if let Some(message) = self.chat().fetch_message_local(anchor).await {
+                        let is_last = self
+                            .chat()
+                            .last_message()
+                            .is_some_and(|last| last.id() == message.id());
+                        self.insert(message);
+                        if is_last {
+                            self.mark_at_newest();
+                        }
+                        log::debug!("load_around_anchor: loaded only the cached anchor");
+                        return Ok(LoadOutcome::Loaded(1));
+                    }
+                }
+                log::debug!("load_around_anchor: outcome = {outcome:?}");
+                return Ok(outcome);
+            }
+        };
 
-        // The chat's last message is the newest one, so if we loaded it, all
-        // the messages newer than the anchor are loaded.
-        let reached_newest =
-            self.chat().last_message().map(|m| m.id()) == messages.first().map(|m| m.id());
+        let count = messages.len();
+        let reached_newest = self
+            .chat()
+            .last_message()
+            .is_some_and(|last| messages.iter().any(|m| m.id() == last.id()));
 
-        if !messages.is_empty() {
-            let count = messages.len();
-            self.append(messages);
-            log::debug!("load_around_anchor: appended {count} messages");
+        self.append(messages);
+        if reached_newest {
+            self.mark_at_newest();
         }
 
+        let mut added = count;
         // Depending on the TDLib version, `getChatHistory` might not return the
         // message with the id `anchor` itself.
         if self.find_message_position(anchor).is_none() {
-            let message = self
-                .chat()
-                .fetch_message(anchor)
-                .await
-                .map_err(ChatHistoryError::Tdlib)?;
-            self.insert(message);
-        }
+            let anchor_message = match mode {
+                FetchMode::LocalOnly => self.chat().fetch_message_local(anchor).await,
+                FetchMode::LocalThenRemote => match self.chat().fetch_message(anchor).await {
+                    Ok(message) => Some(message),
+                    Err(e) => {
+                        // A missing anchor is not fatal: the message may have
+                        // been deleted or not be cached yet.
+                        log::debug!("load_around_anchor: couldn't fetch anchor {anchor}: {e:?}");
+                        None
+                    }
+                },
+            };
 
-        if reached_newest {
-            imp.at_newest.set(true);
-            self.flush_pending_new_messages();
+            if let Some(message) = anchor_message {
+                let is_last = self
+                    .chat()
+                    .last_message()
+                    .is_some_and(|last| last.id() == message.id());
+                self.insert(message);
+                added += 1;
+                if is_last {
+                    self.mark_at_newest();
+                }
+            }
         }
 
         log::debug!(
-            "load_around_anchor: reached_newest = {reached_newest}, at_newest = {}",
+            "load_around_anchor: appended {added} messages, reached_newest = {reached_newest}, at_newest = {}",
             imp.at_newest.get(),
         );
 
-        Ok(())
+        Ok(LoadOutcome::Loaded(added))
     }
 
     /// Loads messages that are newer than the newest loaded message.
-    ///
-    /// Returns `true` when more messages can be loaded.
-    pub(crate) async fn load_newer_messages(&self, limit: i32) -> Result<bool, ChatHistoryError> {
+    pub(crate) async fn load_newer_messages(
+        &self,
+        limit: i32,
+        mode: FetchMode,
+    ) -> Result<LoadOutcome, ChatHistoryError> {
         let imp = self.imp();
 
         if imp.at_newest.get() {
-            return Ok(false);
+            return Ok(LoadOutcome::End);
         }
-
         if imp.is_loading_newer.get() {
             return Err(ChatHistoryError::AlreadyLoading);
         }
 
-        let newest_message_id = {
-            let list = imp.list.borrow();
-
-            list.front()
-                .and_then(|item| item.message())
-                .map(|message| match message.media_album() {
-                    // The row of an album shows its oldest message, so the
-                    // messages newer than the newest member of the album must
-                    // be loaded instead of the messages newer than the
-                    // representative.
-                    Some(album) => album.last_message_id().unwrap_or_else(|| message.id()),
-                    None => message.id(),
-                })
-                .unwrap_or(imp.anchor.get())
-        };
-
+        let newest_message_id = self.newest_loaded_id().unwrap_or(imp.anchor.get());
         let limit = limit.clamp(1, MAX_NEWER_MESSAGES);
 
         log::debug!(
-            "load_newer_messages: newest_message_id = {newest_message_id}, limit = {limit}"
+            "load_newer_messages: newest_message_id = {newest_message_id}, limit = {limit}, mode = {mode:?}"
         );
 
         imp.is_loading_newer.set(true);
 
         let result = self
-            .chat()
-            .get_chat_history(newest_message_id, -limit, limit + 1)
+            .fetch_page(newest_message_id, -limit, limit + 1, mode, |m| {
+                m.id() > newest_message_id
+            })
             .await;
 
         imp.is_loading_newer.set(false);
 
-        let messages = result.map_err(ChatHistoryError::Tdlib)?;
-
-        let messages: Vec<model::Message> = messages
-            .into_iter()
-            .filter(|m| m.id() > newest_message_id)
-            .collect();
-
-        if messages.is_empty() {
-            imp.at_newest.set(true);
-            self.flush_pending_new_messages();
-            log::debug!("load_newer_messages: no newer messages, at_newest = true");
-            return Ok(false);
-        }
+        let messages = match result? {
+            Ok(messages) => messages,
+            Err(outcome) => {
+                if outcome == LoadOutcome::End {
+                    self.mark_at_newest();
+                    log::debug!("load_newer_messages: no newer messages, at_newest = true");
+                } else {
+                    log::debug!("load_newer_messages: outcome = {outcome:?}");
+                }
+                return Ok(outcome);
+            }
+        };
 
         let count = messages.len();
 
@@ -423,8 +626,8 @@ impl ChatHistoryModel {
             self.swap_representative(&replaced, &representative);
         }
 
-        log::debug!("load_newer_messages: prepended {count} messages, more = true");
-        Ok(true)
+        log::debug!("load_newer_messages: prepended {count} messages");
+        Ok(LoadOutcome::Loaded(count))
     }
 
     fn items_changed(&self, position: u32, removed: u32, added: u32) {
@@ -966,6 +1169,16 @@ impl ChatHistoryModel {
     /// list.
     pub(crate) fn at_newest(&self) -> bool {
         self.imp().at_newest.get()
+    }
+
+    /// Whether the oldest message of the chat was already reached.
+    pub(crate) fn reached_oldest(&self) -> bool {
+        self.imp().reached_oldest.get()
+    }
+
+    /// Marks the initial fill of this history as finished.
+    pub(crate) fn mark_initial_fill_done(&self) {
+        self.imp().initial_fill_done.set(true);
     }
 
     pub(crate) fn chat(&self) -> model::Chat {

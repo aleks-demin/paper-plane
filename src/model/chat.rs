@@ -572,24 +572,38 @@ impl Chat {
         message
     }
 
-    /// Returns the `Message` of the specified id, if present in the cache. Otherwise it
-    /// fetches it from the server and then it returns the result.
+    /// Returns the message of the specified id from the in-memory cache or
+    /// TDLib's local database, or `None` if it isn't cached locally.
+    ///
+    /// This never sends a network request.
+    pub(crate) async fn fetch_message_local(&self, id: MessageId) -> Option<model::Message> {
+        if let Some(message) = self.message(id) {
+            return Some(message);
+        }
+
+        let client_id = self.session_().client_().id();
+        match tdlib::functions::get_message_locally(self.id(), id, client_id).await {
+            Ok(tdlib::enums::Message::Message(message)) => Some(self.insert_message(message)),
+            Err(_) => None,
+        }
+    }
+
+    /// Returns the `Message` of the specified id, if present in the cache or
+    /// in TDLib's local database. Otherwise it fetches it from the server and
+    /// then it returns the result.
     pub(crate) async fn fetch_message(
         &self,
         id: MessageId,
     ) -> Result<model::Message, tdlib::types::Error> {
-        if let Some(message) = self.message(id) {
+        if let Some(message) = self.fetch_message_local(id).await {
             return Ok(message);
         }
 
         let client_id = self.session_().client_().id();
-        let result = tdlib::functions::get_message(self.id(), id, client_id).await;
+        let tdlib::enums::Message::Message(message) =
+            tdlib::functions::get_message(self.id(), id, client_id).await?;
 
-        result.map(|r| {
-            let tdlib::enums::Message::Message(message) = r;
-
-            self.insert_message(message)
-        })
+        Ok(self.insert_message(message))
     }
 
     /// Returns the message with the specified id of the chat with the specified id,
@@ -656,20 +670,35 @@ impl Chat {
         from_id: MessageId,
         offset: i32,
         limit: i32,
+        only_local: bool,
     ) -> Result<Vec<model::Message>, tdlib::types::Error> {
         let client_id = self.session_().client_().id();
-        let result =
-            tdlib::functions::get_chat_history(self.id(), from_id, offset, limit, false, client_id)
-                .await;
+        let result = tdlib::functions::get_chat_history(
+            self.id(),
+            from_id,
+            offset,
+            limit,
+            only_local,
+            client_id,
+        )
+        .await;
 
         let tdlib::enums::Messages::Messages(data) = result?;
 
-        Ok(data
+        let messages: Vec<model::Message> = data
             .messages
             .into_iter()
             .flatten()
             .map(|m| self.insert_message(m))
-            .collect())
+            .collect();
+
+        log::debug!(
+            "getChatHistory chat={} from={from_id} offset={offset} limit={limit} only_local={only_local} -> {}",
+            self.id(),
+            messages.len(),
+        );
+
+        Ok(messages)
     }
 
     /// Searches for the photo and video messages of this chat, in reverse

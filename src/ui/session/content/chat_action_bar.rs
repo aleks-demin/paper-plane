@@ -39,6 +39,15 @@ impl ChatActionBarState {
     }
 }
 
+/// Snapshot of the draft inputs taken synchronously before the message entry or
+/// action bar state is mutated by a chat/state switch.
+struct DraftSnapshot {
+    chat: model::Chat,
+    reply_to_message_id: i64,
+    formatted_text: Option<tdlib::types::FormattedText>,
+    had_draft: bool,
+}
+
 mod imp {
     use super::*;
 
@@ -373,11 +382,9 @@ impl ChatActionBar {
         // If the new state is "Editing", save the current
         // message composition state as draft message first
         if let ChatActionBarState::Editing(_) = state {
-            utils::block_on(async move {
-                if let Some(chat) = self.chat() {
-                    self.save_message_as_draft(&chat).await;
-                }
-            });
+            if let Some(chat) = self.chat() {
+                self.spawn_save_draft(&chat);
+            }
         }
 
         imp.state.set(state);
@@ -458,16 +465,33 @@ impl ChatActionBar {
             if let Some(message) = chat.message(id) {
                 match message.content().0 {
                     tdlib::enums::MessageContent::MessageText(data) => {
-                        utils::block_on(async move {
-                            let tdlib::enums::FormattedText::FormattedText(markdown_text) =
-                                tdlib::functions::get_markdown_text(data.text, client_id)
+                        utils::spawn(clone!(
+                            #[weak(rename_to = obj)]
+                            self,
+                            async move {
+                                match tdlib::functions::get_markdown_text(data.text, client_id)
                                     .await
-                                    .unwrap();
-
-                            self.imp()
-                                .message_entry
-                                .set_formatted_text(Some(model::BoxedFormattedText(markdown_text)));
-                        });
+                                {
+                                    Ok(tdlib::enums::FormattedText::FormattedText(
+                                        markdown_text,
+                                    )) => {
+                                        // Ignore the result if the chat or state changed while
+                                        // the text was being fetched.
+                                        if obj.chat().as_ref() == Some(&chat)
+                                            && obj.imp().state.get()
+                                                == ChatActionBarState::Editing(id)
+                                        {
+                                            obj.imp().message_entry.set_formatted_text(Some(
+                                                model::BoxedFormattedText(markdown_text),
+                                            ));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        log::warn!("Failed to get markdown text: {:?}", e);
+                                    }
+                                }
+                            }
+                        ));
                     }
                     _ => unimplemented!(),
                 }
@@ -639,52 +663,104 @@ impl ChatActionBar {
         }
     }
 
-    async fn save_message_as_draft(&self, chat: &model::Chat) {
+    fn draft_snapshot(&self, chat: &model::Chat) -> Option<DraftSnapshot> {
         if !chat.can_send_messages() {
-            return;
+            return None;
         }
 
-        let client_id = chat.session_().client_().id();
-        let reply_to_message_id = if let ChatActionBarState::Replying(id) = self.imp().state.get() {
+        let formatted_text = self
+            .imp()
+            .message_entry
+            .formatted_text()
+            .map(|formatted_text| formatted_text.0);
+        let reply_to_message_id = if let ChatActionBarState::Replying(id) = self.imp().state.get()
+        {
             id
         } else {
             0
         };
-        let reply_to = if reply_to_message_id != 0 {
-            Some(tdlib::enums::InputMessageReplyTo::Message(
-                tdlib::types::InputMessageReplyToMessage {
-                    message_id: reply_to_message_id,
-                    quote: None,
-                    checklist_task_id: 0,
-                },
-            ))
-        } else {
-            None
-        };
-        let draft_message = self
-            .compose_text_message()
-            .await
-            .map(|message| tdlib::types::DraftMessage {
+
+        Some(DraftSnapshot {
+            chat: chat.clone(),
+            reply_to_message_id,
+            formatted_text,
+            had_draft: chat.draft_message().is_some(),
+        })
+    }
+
+    fn spawn_save_draft(&self, chat: &model::Chat) {
+        if let Some(snapshot) = self.draft_snapshot(chat) {
+            Self::save_draft(snapshot);
+        }
+    }
+
+    fn save_draft(snapshot: DraftSnapshot) {
+        utils::spawn(async move {
+            let DraftSnapshot {
+                chat,
+                reply_to_message_id,
+                formatted_text,
+                had_draft,
+            } = snapshot;
+            let client_id = chat.session_().client_().id();
+            let reply_to = if reply_to_message_id != 0 {
+                Some(tdlib::enums::InputMessageReplyTo::Message(
+                    tdlib::types::InputMessageReplyToMessage {
+                        message_id: reply_to_message_id,
+                        quote: None,
+                        checklist_task_id: 0,
+                    },
+                ))
+            } else {
+                None
+            };
+
+            let message = match formatted_text {
+                Some(text) => {
+                    let text = tdlib::functions::parse_markdown(text.clone(), client_id)
+                        .await
+                        .map(|text| {
+                            let tdlib::enums::FormattedText::FormattedText(text) = text;
+                            text
+                        })
+                        .unwrap_or(text);
+
+                    Some(tdlib::enums::InputMessageContent::InputMessageText(
+                        tdlib::types::InputMessageText {
+                            text,
+                            link_preview_options: None,
+                            clear_draft: true,
+                        },
+                    ))
+                }
+                None => None,
+            };
+            let draft_message = message.map(|input_message_text| tdlib::types::DraftMessage {
                 reply_to,
                 date: glib::DateTime::now_local().unwrap().to_unix() as i32,
-                input_message_text: message,
+                input_message_text,
                 effect_id: 0,
                 suggested_post_info: None,
             });
 
-        // There is nothing to save if the entry is empty and there is no
-        // draft to clear, so avoid the request.
-        if draft_message.is_none() && chat.draft_message().is_none() {
-            return;
-        }
+            // There is nothing to save if the entry is empty and there is no
+            // draft to clear, so avoid the request.
+            if draft_message.is_none() && !had_draft {
+                return;
+            }
 
-        // Save draft message
-        let result =
-            tdlib::functions::set_chat_draft_message(chat.id(), None, draft_message, client_id)
-                .await;
-        if let Err(e) = result {
-            log::warn!("Error setting a draft message: {:?}", e);
-        }
+            // Save draft message
+            let result = tdlib::functions::set_chat_draft_message(
+                chat.id(),
+                None,
+                draft_message,
+                client_id,
+            )
+            .await;
+            if let Err(e) = result {
+                log::warn!("Error setting a draft message: {:?}", e);
+            }
+        });
     }
 
     fn load_draft_message(&self, message: model::BoxedDraftMessage) {
@@ -798,9 +874,7 @@ impl ChatActionBar {
         // still holds its content and before it is replaced with the draft of
         // the new chat below.
         if let Some(old_chat) = old_chat {
-            utils::block_on(async {
-                self.save_message_as_draft(&old_chat).await;
-            });
+            self.spawn_save_draft(&old_chat);
         }
 
         let imp = self.imp();

@@ -18,9 +18,14 @@ use crate::model;
 use crate::ui;
 use crate::utils;
 
-/// The number of messages requested when the viewport is first filled with
-/// messages. If it is not enough, smaller chunks are requested until it is.
-const INITIAL_LOAD_LIMIT: i32 = 30;
+/// The number of messages requested per page.
+const PAGE_SIZE: i32 = 50;
+
+/// The number of messages to aim for when initially filling the chat history.
+const INITIAL_MESSAGES: usize = 50;
+
+/// The maximum number of local requests made for the initial fill.
+const MAX_INITIAL_REQUESTS: usize = 6;
 
 /// The delay, in milliseconds, before the viewed messages are sent to TDLib.
 /// Messages are accumulated in the meantime, so that scrolling doesn't issue
@@ -69,6 +74,12 @@ mod imp {
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
         pub(super) view_messages_scheduled: Cell<bool>,
+        pub(super) gap_handler: RefCell<
+            Option<(
+                glib::WeakRef<model::ChatHistoryModel>,
+                glib::SignalHandlerId,
+            )>,
+        >,
         #[template_child]
         pub(super) window_title: TemplateChild<adw::WindowTitle>,
         #[template_child]
@@ -197,84 +208,38 @@ mod imp {
                             imp.is_auto_scrolling.set(false);
                             obj.set_sticky(true);
                         }
-                } else {
-                    obj.set_sticky(adj.value() + adj.page_size() >= adj.upper());
+                    } else {
+                        obj.set_sticky(adj.value() + adj.page_size() >= adj.upper());
 
-                    // The jump history is only valid while the message the
-                    // history is anchored at is visible. Once the user scrolls
-                    // it out of the viewport, the jump history is abandoned.
-                    // The anchor is not necessarily visible right after a jump
-                    // or a restore, so the history is only abandoned once it
-                    // was visible and disappeared again.
-                    if !imp.jump_stack.borrow().is_empty() {
-                        let anchor = imp
-                            .model
-                            .borrow()
-                            .as_ref()
-                            .map(|m| m.anchor())
-                            .unwrap_or_default();
+                        // The jump history is only valid while the message the
+                        // history is anchored at is visible. Once the user scrolls
+                        // it out of the viewport, the jump history is abandoned.
+                        // The anchor is not necessarily visible right after a jump
+                        // or a restore, so the history is only abandoned once it
+                        // was visible and disappeared again.
+                        if !imp.jump_stack.borrow().is_empty() {
+                            let anchor = imp
+                                .model
+                                .borrow()
+                                .as_ref()
+                                .map(|m| m.anchor())
+                                .unwrap_or_default();
 
-                        if anchor != 0 {
-                            if imp.viewed_message_ids.borrow().contains(&anchor) {
-                                imp.jump_anchor_seen.set(true);
-                            } else if imp.jump_anchor_seen.get() {
-                                log::debug!(
-                                    "Clearing jump stack, message {anchor} is no longer visible"
-                                );
-                                imp.jump_anchor_seen.set(false);
-                                imp.jump_stack.borrow_mut().clear();
+                            if anchor != 0 {
+                                if imp.viewed_message_ids.borrow().contains(&anchor) {
+                                    imp.jump_anchor_seen.set(true);
+                                } else if imp.jump_anchor_seen.get() {
+                                    log::debug!(
+                                        "Clearing jump stack, message {anchor} is no longer visible"
+                                    );
+                                    imp.jump_anchor_seen.set(false);
+                                    imp.jump_stack.borrow_mut().clear();
+                                }
                             }
                         }
+
+                        obj.maybe_load_more();
                     }
-
-                    // The list is reversed: a small value means that the oldest
-                    // loaded message is visible, while a value close to the upper
-                    // limit means that the newest loaded message is visible.
-                    let near_oldest = adj.value() < adj.page_size() * 2.0
-                        || adj.upper() <= adj.page_size() * 2.0;
-                    let near_newest = adj.upper() > adj.page_size() * 2.0
-                        && adj.value() + adj.page_size() * 2.0 >= adj.upper();
-
-                    log::debug!(
-                        "Scrolled (near_oldest = {near_oldest}, near_newest = {near_newest}, adj.value = {}, adj.upper = {}, adj.page_size = {})",
-                        adj.value(),
-                        adj.upper(),
-                        adj.page_size(),
-                    );
-
-                    if !near_oldest && !near_newest {
-                        return;
-                    }
-
-                    if let Some(model) = imp.model.borrow().as_ref() {
-                        imp.is_loading_messages.set(true);
-
-                        utils::spawn(clone!(
-                            #[weak]
-                            obj,
-                            #[weak]
-                            model,
-                            async move {
-                                let result = if near_oldest {
-                                    log::debug!("Loading older messages on scroll (limit = 30)");
-                                    model.load_older_messages(30).await
-                                } else {
-                                    log::debug!("Loading newer messages on scroll (limit = 50)");
-                                    model.load_newer_messages(50).await
-                                };
-
-                                obj.imp().is_loading_messages.set(false);
-
-                                if let Err(model::ChatHistoryError::AlreadyLoading) = result {
-                                    log::debug!("Scroll-triggered load already in flight");
-                                }
-                                if let Err(model::ChatHistoryError::Tdlib(e)) = result {
-                                    log::warn!("Couldn't load more chat messages: {:?}", e);
-                                }
-                            }
-                        ));
-                    }
-                }
                 }
             ));
 
@@ -290,7 +255,15 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let Some(chat) = self.obj().chat() {
+            let obj = self.obj();
+
+            if let Some((model, handler)) = obj.imp().gap_handler.borrow_mut().take() {
+                if let Some(model) = model.upgrade() {
+                    model.disconnect(handler);
+                }
+            }
+
+            if let Some(chat) = obj.chat() {
                 perform_chat_action(&chat, tdlib::functions::close_chat);
             }
         }
@@ -578,14 +551,15 @@ impl ChatHistory {
         let imp = self.imp();
 
         let anchor = model.anchor();
+        let anchor_position = model.find_message_position(anchor);
 
-        let Some(mut position) = model.find_message_position(anchor) else {
-            log::warn!("Anchor {anchor} not found in the loaded history");
+        let Some(mut position) = anchor_position.or_else(|| model.nearest_position(anchor)) else {
+            log::warn!("Anchor {anchor} and no loaded messages found in the history");
             return;
         };
 
         // Show the unread messages below the anchor instead of the anchor itself
-        if model.is_unread_anchor() {
+        if model.is_unread_anchor() && anchor_position.is_some() {
             let unread_count = self
                 .chat()
                 .map(|chat| chat.unread_count())
@@ -630,6 +604,12 @@ impl ChatHistory {
 
         log::debug!("Installing history model (n_items = {})", model.n_items());
 
+        if let Some((old_model, handler)) = imp.gap_handler.borrow_mut().take() {
+            if let Some(old_model) = old_model.upgrade() {
+                old_model.disconnect(handler);
+            }
+        }
+
         // The anchor of the new history was not seen in the viewport yet.
         imp.jump_anchor_seen.set(false);
 
@@ -637,6 +617,16 @@ impl ChatHistory {
         imp.list_view.set_model(Some(&selection));
 
         imp.model.replace(Some(model.clone()));
+
+        let widget = self.clone();
+        let handler = model.connect_gap_detected(clone!(
+            #[weak(rename_to = obj)]
+            widget,
+            move |_| {
+                obj.maybe_load_more();
+            }
+        ));
+        imp.gap_handler.replace(Some((model.downgrade(), handler)));
     }
 
     /// Installs the chat history model in the list view and fills it
@@ -667,6 +657,7 @@ impl ChatHistory {
         imp.fill_generation.set(generation);
 
         let list_view_model = self.create_list_model(chat, model);
+        let start_at_newest = model.at_newest();
 
         let widget = self.clone();
         let model_weak = model.downgrade();
@@ -685,12 +676,11 @@ impl ChatHistory {
                 }
 
                 log::debug!(
-                    "Filling chat history (anchor = {}, at_newest = {}, is_unread_anchor = {})",
+                    "Filling chat history (anchor = {}, at_newest = {start_at_newest}, is_unread_anchor = {})",
                     model_weak
                         .upgrade()
                         .map(|m| m.anchor())
                         .unwrap_or_default(),
-                    model_weak.upgrade().map(|m| m.at_newest()).unwrap_or(false),
                     model_weak
                         .upgrade()
                         .map(|m| m.is_unread_anchor())
@@ -698,96 +688,41 @@ impl ChatHistory {
                 );
 
                 let scrollbar = imp.scrolled_window.vscrollbar();
+                let mut installed = false;
 
                 if obj.chat().is_some() {
                     if let Some(model) = model_weak.upgrade() {
-                        let mut has_more_older = false;
-                        let mut limit = (INITIAL_LOAD_LIMIT / 2).max(2);
-
                         // Load the messages before installing the model, so
                         // that the previously shown history stays visible
                         // until the new one is ready and the first paint of
                         // the new view isn't empty.
-                        if model.at_newest() {
-                            log::debug!("Loading initial history messages");
+                        if start_at_newest {
+                            log::debug!("Loading initial history messages (local only)");
 
-                            match model.load_older_messages(INITIAL_LOAD_LIMIT).await {
-                                Ok(more) => {
-                                    has_more_older = more;
-                                    log::debug!(
-                                        "Loaded initial history messages (n_items = {}, more = {more})",
-                                        model.n_items(),
-                                    );
-                                }
-                                Err(model::ChatHistoryError::AlreadyLoading) => {
-                                    log::debug!("Initial load already in flight");
-                                    has_more_older = true;
-                                    limit = INITIAL_LOAD_LIMIT;
-                                }
-                                Err(model::ChatHistoryError::Tdlib(e)) => {
-                                    log::warn!("Couldn't load initial history messages: {e:?}");
-                                }
-                            }
-                        } else {
-                            log::debug!("Loading messages around the anchor");
-
-                            if let Err(e) = model.load_around_anchor().await {
-                                log::warn!("Couldn't load the messages around the anchor: {}", e);
-                            }
-                        }
-
-                        if imp.fill_generation.get() != generation {
-                            log::debug!("Discarding stale chat history fill");
-                            return;
-                        }
-
-                        scrollbar.set_visible(false);
-
-                        obj.install_history_model(&model, list_view_model);
-
-                        let adj = imp.list_view.vadjustment().unwrap();
-
-                        if model.at_newest() {
-                            // Fill the viewport with messages, using
-                            // progressively smaller chunks, in case the
-                            // initial load didn't fill it up yet.
-                            // The adjustment still holds the previous
-                            // history's values until the next allocation,
-                            // so reset it and give the list view a chance
-                            // to allocate the new model before deciding
-                            // whether more messages are needed.
-                            adj.set_value(0.0);
-
-                            glib::timeout_future(std::time::Duration::from_millis(20)).await;
-
-                            if imp.fill_generation.get() != generation {
-                                log::debug!("Discarding stale chat history fill");
-                                return;
-                            }
-
-                            while has_more_older && adj.value() == 0.0 {
-                                let adj_value = adj.value();
-                                let adj_upper = adj.upper();
-                                let adj_page_size = adj.page_size();
-                                match model.load_older_messages(limit).await {
-                                    Ok(true) => {
+                            let mut added = 0usize;
+                            for _ in 0..MAX_INITIAL_REQUESTS {
+                                match model
+                                    .load_older_messages(PAGE_SIZE, model::FetchMode::LocalOnly)
+                                    .await
+                                {
+                                    Ok(model::LoadOutcome::Loaded(n)) => {
+                                        added += n;
                                         log::debug!(
-                                            "Loaded older messages (limit = {limit}, remaining = true, adj.value = {adj_value}, adj.upper = {adj_upper}, adj.page_size = {adj_page_size})"
+                                            "Loaded {n} local initial messages (added = {added}, n_items = {})",
+                                            model.n_items(),
                                         );
-                                        limit = (limit / 2).max(2);
+                                        if added >= INITIAL_MESSAGES {
+                                            break;
+                                        }
                                     }
-                                    Ok(false) => {
+                                    Ok(outcome) => {
                                         log::debug!(
-                                            "No more older messages (limit = {limit}, adj.value = {adj_value}, adj.upper = {adj_upper}, adj.page_size = {adj_page_size})"
+                                            "Stopped initial local history load ({outcome:?}, added = {added})"
                                         );
                                         break;
                                     }
                                     Err(model::ChatHistoryError::AlreadyLoading) => {
-                                        // Another load is in flight. Try again
-                                        // after giving it a chance to finish.
-                                        log::debug!(
-                                            "load_older_messages already in flight (limit = {limit}), retrying"
-                                        );
+                                        log::debug!("Initial load already in flight, retrying");
                                         glib::timeout_future(std::time::Duration::from_millis(20))
                                             .await;
                                     }
@@ -801,6 +736,63 @@ impl ChatHistory {
                                     log::debug!("Discarding stale chat history fill");
                                     return;
                                 }
+                            }
+                        } else {
+                            log::debug!("Loading messages around the anchor (local only)");
+
+                            let outcome =
+                                match model.load_around_anchor(model::FetchMode::LocalOnly).await {
+                                    // Nothing was appended, so retrying the
+                                    // anchored load can't duplicate rows.
+                                    Ok(model::LoadOutcome::LocalExhausted) => {
+                                        log::debug!(
+                                            "Nothing cached around the anchor, loading from remote"
+                                        );
+                                        model
+                                            .load_around_anchor(model::FetchMode::LocalThenRemote)
+                                            .await
+                                    }
+                                    other => other,
+                                };
+
+                            match outcome {
+                                Ok(outcome) => {
+                                    log::debug!(
+                                        "Loaded anchor window ({outcome:?}, n_items = {})",
+                                        model.n_items(),
+                                    );
+                                }
+                                Err(e) => {
+                                    log::warn!("Couldn't load the messages around the anchor: {e}");
+                                }
+                            }
+                        }
+
+                        if imp.fill_generation.get() != generation {
+                            log::debug!("Discarding stale chat history fill");
+                            return;
+                        }
+
+                        scrollbar.set_visible(false);
+
+                        obj.install_history_model(&model, list_view_model);
+                        installed = true;
+
+                        let adj = imp.list_view.vadjustment().unwrap();
+
+                        if start_at_newest {
+                            // The adjustment still holds the previous
+                            // history's values until the next allocation,
+                            // so reset it and give the list view a chance
+                            // to allocate the new model before setting
+                            // sticky, which scrolls down to the newest end.
+                            adj.set_value(0.0);
+
+                            glib::timeout_future(std::time::Duration::from_millis(20)).await;
+
+                            if imp.fill_generation.get() != generation {
+                                log::debug!("Discarding stale chat history fill");
+                                return;
                             }
 
                             log::debug!(
@@ -842,16 +834,25 @@ impl ChatHistory {
                     }
                 }
 
+                imp.is_loading_messages.set(false);
+
+                if installed {
+                    if let Some(model) = model_weak.upgrade() {
+                        model.mark_initial_fill_done();
+                    }
+                }
+
                 log::debug!(
                     "Chat history fill done (n_items = {}), showing scrollbar",
                     model_weak.upgrade().map(|m| m.n_items()).unwrap_or(0),
                 );
                 scrollbar.set_visible(true);
 
-                imp.is_loading_messages.set(false);
-
                 if obj.chat().is_some() {
                     obj.view_messages();
+                    if installed {
+                        obj.maybe_load_more();
+                    }
                 }
             }
         ));
@@ -1026,6 +1027,96 @@ impl ChatHistory {
         } else {
             self.scroll_down();
         }
+    }
+
+    /// Loads messages when the viewport is near an edge that may have more
+    /// messages, and schedules itself again after a successful page.
+    fn maybe_load_more(&self) {
+        let imp = self.imp();
+
+        if imp.is_loading_messages.get() {
+            return;
+        }
+
+        let Some(model) = imp.model.borrow().clone() else {
+            return;
+        };
+
+        let adj = imp.list_view.vadjustment().unwrap();
+
+        // The list is reversed: a small value means that the oldest loaded
+        // message is visible, while a value close to the upper limit means
+        // that the newest loaded message is visible.
+        let near_oldest =
+            adj.value() < adj.page_size() * 2.0 || adj.upper() <= adj.page_size() * 2.0;
+        let near_newest = adj.value() + adj.page_size() * 2.0 >= adj.upper();
+
+        let older = near_oldest && !model.reached_oldest();
+        let newer = !older && near_newest && !model.at_newest();
+
+        log::debug!(
+            "maybe_load_more: near_oldest = {near_oldest} (load = {older}), near_newest = {near_newest} (load = {newer}), at_newest = {}, reached_oldest = {}, adj.value = {}, adj.upper = {}, adj.page_size = {}",
+            model.at_newest(),
+            model.reached_oldest(),
+            adj.value(),
+            adj.upper(),
+            adj.page_size(),
+        );
+
+        if !older && !newer {
+            return;
+        }
+
+        imp.is_loading_messages.set(true);
+
+        let widget = self.clone();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            widget,
+            #[weak]
+            model,
+            async move {
+                let result = if older {
+                    log::debug!("Loading older messages (limit = {PAGE_SIZE})");
+                    model
+                        .load_older_messages(PAGE_SIZE, model::FetchMode::LocalThenRemote)
+                        .await
+                } else {
+                    log::debug!("Loading newer messages (limit = {PAGE_SIZE})");
+                    model
+                        .load_newer_messages(PAGE_SIZE, model::FetchMode::LocalThenRemote)
+                        .await
+                };
+
+                obj.imp().is_loading_messages.set(false);
+
+                match result {
+                    Ok(model::LoadOutcome::Loaded(_)) | Ok(model::LoadOutcome::End) => {
+                        let model_weak = model.downgrade();
+                        glib::idle_add_local_once(clone!(
+                            #[weak]
+                            obj,
+                            move || {
+                                let current = obj.imp().model.borrow().clone();
+                                if obj.chat().is_some()
+                                    && current.is_some()
+                                    && current == model_weak.upgrade()
+                                {
+                                    obj.maybe_load_more();
+                                }
+                            }
+                        ));
+                    }
+                    Ok(model::LoadOutcome::LocalExhausted) => {}
+                    Err(model::ChatHistoryError::AlreadyLoading) => {
+                        log::debug!("Load already in flight");
+                    }
+                    Err(model::ChatHistoryError::Tdlib(e)) => {
+                        log::warn!("Couldn't load more chat messages: {:?}", e);
+                    }
+                }
+            }
+        ));
     }
 
     /// Re-opens the history at the position stored in the jump history.
