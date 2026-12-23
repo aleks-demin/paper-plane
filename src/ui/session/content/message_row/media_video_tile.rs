@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use glib::clone;
 use glib::Properties;
@@ -13,8 +14,6 @@ use super::FileStatus;
 use crate::model;
 use crate::model::MediaType;
 use crate::ui::BlurOverlay;
-use crate::ui::MediaViewer;
-use crate::ui::ViewerEntry;
 use crate::ui::ViewerItem;
 
 const ANIMATION_INDICATOR_LABEL: &str = "GIF";
@@ -22,7 +21,7 @@ const ANIMATION_INDICATOR_LABEL: &str = "GIF";
 mod imp {
     use super::*;
 
-    #[derive(Debug, Default, Properties)]
+    #[derive(Default, Properties)]
     #[properties(wrapper_type = super::MediaVideoTile)]
     pub(crate) struct MediaVideoTile {
         /// The aspect ratio (width over height) of the media shown by this
@@ -43,18 +42,11 @@ mod imp {
         /// The most recent state of the media file of this tile, as
         /// reported by the loader.
         pub(super) file: RefCell<Option<tdlib::types::File>>,
-        /// The items of the media album this tile belongs to, together with
-        /// the index of this tile's item, used to open the media viewer on
-        /// the whole album.
+        /// The callback to invoke when the user opens the media.
         ///
-        /// This is only set for the tiles of a media album; the tiles of
-        /// single media messages open the viewer on their own media only.
-        pub(super) viewer_context: RefCell<Option<(Vec<ViewerEntry>, usize)>>,
-        /// The message this tile displays.
-        ///
-        /// The media viewer needs it for browsing the media of the chat of
-        /// the message.
-        pub(super) message: glib::WeakRef<model::Message>,
+        /// Callers use it to show the media viewer, and may perform
+        /// additional actions such as reporting a sponsored message click.
+        pub(super) open_callback: RefCell<Option<Rc<dyn Fn()>>>,
         /// The loaded media stream, if any. Only animations own a stream in
         /// the chat; videos are played in the media viewer.
         pub(super) media: RefCell<Option<gtk::MediaFile>>,
@@ -766,18 +758,21 @@ impl MediaVideoTile {
         ));
     }
 
-    /// Sets the message this tile displays.
-    pub(crate) fn set_message(&self, message: &model::Message) {
-        self.imp().message.set(Some(message));
+    /// Sets the maximum height of the media shown by this tile.
+    pub(crate) fn set_max_height(&self, max_height: i32) {
+        let imp = self.imp();
+        imp.picture.set_max_height(max_height);
+        imp.thumbnail.set_max_height(max_height);
     }
 
-    /// Sets the entries of the media album this tile belongs to, together
-    /// with the index of this tile's entry.
-    ///
-    /// Clicking the tile opens the media viewer on the whole album, at the
-    /// entry of this tile.
-    pub(crate) fn set_viewer_context(&self, entries: Vec<ViewerEntry>, index: usize) {
-        *self.imp().viewer_context.borrow_mut() = Some((entries, index));
+    /// Sets the callback called when the user opens the media.
+    pub(crate) fn set_on_open_callback<F: Fn() + 'static>(&self, callback: F) {
+        self.imp().open_callback.replace(Some(Rc::new(callback)));
+    }
+
+    /// Clears the callback called when the user opens the media.
+    pub(crate) fn clear_on_open_callback(&self) {
+        self.imp().open_callback.replace(None);
     }
 
     /// Builds the viewer item of the media of this tile.
@@ -794,38 +789,12 @@ impl MediaVideoTile {
         })
     }
 
-    /// Opens the media viewer with the media of this tile.
-    ///
-    /// The tile of a media album opens the viewer on the whole album, at
-    /// its own entry. The low-resolution preview is passed along, so that
-    /// the viewer has something to show while the media is decoded.
+    /// Invokes the callback that opens the media viewer.
     fn open_viewer(&self) {
-        let imp = self.imp();
-
-        let Some(message) = imp.message.upgrade() else {
+        let Some(callback) = self.imp().open_callback.borrow().clone() else {
             return;
         };
-
-        let chat = message.chat_();
-
-        if let Some((entries, index)) = &*imp.viewer_context.borrow() {
-            MediaViewer::present(self, &chat, entries.clone(), *index);
-            return;
-        }
-
-        let Some(item) = self.viewer_item() else {
-            return;
-        };
-
-        MediaViewer::present(
-            self,
-            &chat,
-            vec![ViewerEntry {
-                item,
-                message_id: message.id(),
-            }],
-            0,
-        );
+        callback();
     }
 }
 

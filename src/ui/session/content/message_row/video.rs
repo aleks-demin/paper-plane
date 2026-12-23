@@ -11,7 +11,9 @@ use gtk::CompositeTemplate;
 use crate::model;
 use crate::rich_text;
 use crate::ui;
+use crate::ui::MediaViewer;
 use crate::ui::MessageBaseExt;
+use crate::ui::ViewerEntry;
 
 mod imp {
     use super::*;
@@ -152,14 +154,25 @@ impl MessageVideo {
     ) {
         let video_tile = &*self.imp().video_tile;
 
-        video_tile.set_message(message);
-
         match content {
             tdlib::enums::MessageContent::MessageAnimation(data) => {
+                video_tile.clear_on_open_callback();
                 video_tile.set_animation(session, &data.animation);
                 video_tile.set_has_spoiler(data.has_spoiler);
             }
             tdlib::enums::MessageContent::MessageVideo(data) => {
+                let chat = message.chat_();
+                let message_id = message.id();
+                let tile_weak = video_tile.downgrade();
+                video_tile.set_on_open_callback(move || {
+                    let Some(tile) = tile_weak.upgrade() else {
+                        return;
+                    };
+                    let Some(item) = tile.viewer_item() else {
+                        return;
+                    };
+                    MediaViewer::present(&tile, &chat, vec![ViewerEntry { item, message_id }], 0);
+                });
                 video_tile.set_video(session, &data.video);
                 video_tile.set_has_spoiler(data.has_spoiler);
             }

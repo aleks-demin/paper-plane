@@ -19,6 +19,7 @@ mod photo;
 mod reactions;
 mod reactions_chooser;
 mod reply;
+mod sponsored;
 mod sticker;
 mod text;
 mod venue;
@@ -58,6 +59,7 @@ pub(crate) use self::photo::MessagePhoto;
 pub(crate) use self::reactions::MessageReactions;
 pub(crate) use self::reactions_chooser::ReactionsChooser;
 pub(crate) use self::reply::MessageReply;
+pub(crate) use self::sponsored::MessageSponsored;
 pub(crate) use self::sticker::MessageSticker;
 pub(crate) use self::text::MessageText;
 pub(crate) use self::venue::MessageVenue;
@@ -116,6 +118,18 @@ mod imp {
             klass.install_action("message-row.copy-text", None, move |widget, _, _| {
                 widget.copy_text()
             });
+            klass.install_action("message-row.report", None, move |widget, _, _| {
+                widget.report_sponsored_message()
+            });
+            klass.install_action(
+                "message-row.copy-sponsored-info",
+                Some(glib::VariantTy::STRING),
+                move |widget, _, variant| {
+                    if let Some(text) = variant.and_then(|variant| variant.str()) {
+                        widget.copy_sponsored_info(text);
+                    }
+                },
+            );
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -311,22 +325,7 @@ impl Row {
             };
 
             if show_avatar {
-                let avatar = {
-                    let mut avatar_borrow = imp.avatar.borrow_mut();
-                    if let Some(avatar) = avatar_borrow.clone() {
-                        avatar
-                    } else {
-                        let avatar = ui::Avatar::new();
-                        avatar.set_size(AVATAR_SIZE);
-                        avatar.set_valign(gtk::Align::End);
-
-                        // Insert at the beginning
-                        avatar.insert_after(self, gtk::Widget::NONE);
-
-                        *avatar_borrow = Some(avatar.clone());
-                        avatar
-                    }
-                };
+                let avatar = self.get_or_create_avatar();
 
                 if message.chat_().is_own_chat() {
                     match message.forward_info().unwrap().origin() {
@@ -358,6 +357,11 @@ impl Row {
                 }
                 imp.avatar.replace(None);
             }
+        } else {
+            if let Some(avatar) = imp.avatar.borrow().as_ref() {
+                avatar.unparent();
+            }
+            imp.avatar.replace(None);
         }
 
         self.update_content(message.clone());
@@ -437,6 +441,156 @@ impl Row {
         }
     }
 
+    fn get_or_create_avatar(&self) -> ui::Avatar {
+        let imp = self.imp();
+
+        {
+            let avatar_borrow = imp.avatar.borrow();
+            if let Some(avatar) = avatar_borrow.clone() {
+                return avatar;
+            }
+        }
+
+        let avatar = ui::Avatar::new();
+        avatar.set_size(AVATAR_SIZE);
+        avatar.set_valign(gtk::Align::End);
+
+        // Insert at the beginning
+        avatar.insert_after(self, gtk::Widget::NONE);
+
+        imp.avatar.replace(Some(avatar.clone()));
+        avatar
+    }
+
+    fn copy_sponsored_info(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.clipboard().set_text(text);
+        utils::show_toast(self, gettext("Copied to clipboard"));
+    }
+
+    fn report_sponsored_message(&self) {
+        let Some(sponsored_message) = self.message().downcast::<model::SponsoredMessage>().ok()
+        else {
+            return;
+        };
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let mut option_id = String::new();
+
+                loop {
+                    match sponsored_message
+                        .report(std::mem::take(&mut option_id))
+                        .await
+                    {
+                        Ok(tdlib::enums::ReportSponsoredResult::Ok) => {
+                            utils::show_toast(&obj, gettext("Sponsored message reported"));
+                            obj.dismiss_sponsored_message(&sponsored_message, false);
+                            break;
+                        }
+                        Ok(tdlib::enums::ReportSponsoredResult::AdsHidden) => {
+                            utils::show_toast(&obj, gettext("Sponsored messages hidden"));
+                            obj.dismiss_sponsored_message(&sponsored_message, true);
+                            break;
+                        }
+                        Ok(tdlib::enums::ReportSponsoredResult::PremiumRequired) => {
+                            utils::show_toast(
+                                &obj,
+                                gettext("Telegram Premium is required to hide sponsored messages"),
+                            );
+                            break;
+                        }
+                        Ok(tdlib::enums::ReportSponsoredResult::Failed) => {
+                            utils::show_toast(&obj, gettext("Failed to report sponsored message"));
+                            break;
+                        }
+                        Ok(tdlib::enums::ReportSponsoredResult::OptionRequired(data)) => {
+                            let Some(chosen_id) = obj
+                                .choose_sponsored_report_option(&data.title, &data.options)
+                                .await
+                            else {
+                                break;
+                            };
+                            option_id = chosen_id;
+                        }
+                        Err(e) => {
+                            log::warn!("Failed to report sponsored message: {e:?}");
+                            utils::show_toast(&obj, gettext("Failed to report sponsored message"));
+                            break;
+                        }
+                    }
+                }
+            }
+        ));
+    }
+
+    async fn choose_sponsored_report_option(
+        &self,
+        title: &str,
+        options: &[tdlib::types::ReportOption],
+    ) -> Option<String> {
+        let window = self
+            .root()
+            .and_then(|root| root.downcast::<gtk::Window>().ok())?;
+
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .build();
+        list.add_css_class("boxed-list");
+
+        for option in options {
+            let row = gtk::ListBoxRow::new();
+            let label = gtk::Label::builder()
+                .label(option.text.as_str())
+                .wrap(true)
+                .xalign(0.0)
+                .build();
+            row.set_child(Some(&label));
+            list.append(&row);
+        }
+        if let Some(first) = list.row_at_index(0) {
+            list.select_row(Some(&first));
+        }
+
+        let dialog = adw::AlertDialog::builder()
+            .heading(title)
+            .body(gettext("Why are you reporting this sponsored message?"))
+            .extra_child(&list)
+            .build();
+        dialog.add_responses(&[
+            ("cancel", &gettext("_Cancel")),
+            ("report", &gettext("_Report")),
+        ]);
+        dialog.set_default_response(Some("report"));
+        dialog.set_response_appearance("report", adw::ResponseAppearance::Destructive);
+
+        if dialog.choose_future(&window).await != "report" {
+            return None;
+        }
+
+        let index = list.selected_row().map(|row| row.index()).unwrap_or(0);
+        options.get(index as usize).map(|option| option.id.clone())
+    }
+
+    fn dismiss_sponsored_message(&self, sponsored_message: &model::SponsoredMessage, all: bool) {
+        let Some(chat_history) = self
+            .ancestor(ui::ChatHistory::static_type())
+            .and_downcast::<ui::ChatHistory>()
+        else {
+            return;
+        };
+
+        if all {
+            chat_history.remove_all_sponsored_messages();
+        } else {
+            chat_history.remove_sponsored_message(sponsored_message);
+        }
+    }
+
     /// Prepares the context menu of this message.
     ///
     /// The `can_be_*` properties of a message are only fetched when its
@@ -488,6 +642,12 @@ impl Row {
             self.action_set_enabled("message-row.react-menu", message.chat_().can_react());
         } else {
             self.action_set_enabled("message-row.react-menu", false);
+        }
+
+        if let Some(sponsored_message) = self.message().downcast_ref::<model::SponsoredMessage>() {
+            self.action_set_enabled("message-row.report", sponsored_message.can_be_reported());
+        } else {
+            self.action_set_enabled("message-row.report", false);
         }
     }
 
@@ -553,14 +713,16 @@ impl Row {
                         self.update_specific_content::<_, ui::MessageVenue>(message_);
                     }
                     _ => {
-                        self.update_specific_content::<_, ui::MessageText>(&message);
+                        self.update_specific_content::<_, ui::MessageText>(message_);
                     }
                 }
             }
 
             is_outgoing
+        } else if let Some(sponsored_message) = message.downcast_ref::<model::SponsoredMessage>() {
+            self.update_specific_content::<_, ui::MessageSponsored>(sponsored_message);
+            false
         } else {
-            self.update_specific_content::<_, ui::MessageText>(&message);
             false
         };
 

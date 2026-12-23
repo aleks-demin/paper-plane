@@ -68,3 +68,26 @@ messagebubble.document.outgoing .file > overlay > statusindicator {
   background: #303030;
 }
 /* End of values for cairo renderer */
+
+.sponsored-card {
+  background-color: #262626;
+}
+
+.sponsored-card.sponsored-accent-0 { background-color: alpha(#e17076, 0.28); }
+.sponsored-card.sponsored-accent-1 { background-color: alpha(#faa774, 0.28); }
+.sponsored-card.sponsored-accent-2 { background-color: alpha(#a695e7, 0.28); }
+.sponsored-card.sponsored-accent-3 { background-color: alpha(#7bc862, 0.28); }
+.sponsored-card.sponsored-accent-4 { background-color: alpha(#6ec6d8, 0.28); }
+.sponsored-card.sponsored-accent-5 { background-color: alpha(#5ca8f2, 0.28); }
+.sponsored-card.sponsored-accent-6 { background-color: alpha(#ee7aae, 0.28); }
+.sponsored-card.sponsored-accent-7 { background-color: alpha(#f2c94c, 0.28); }
+
+
+button.sponsored-action.sponsored-accent-0 { background-color: alpha(#e17076, 0.35); color: #f08b91; }
+button.sponsored-action.sponsored-accent-1 { background-color: alpha(#faa774, 0.35); color: #f7b78d; }
+button.sponsored-action.sponsored-accent-2 { background-color: alpha(#a695e7, 0.35); color: #bcaeea; }
+button.sponsored-action.sponsored-accent-3 { background-color: alpha(#7bc862, 0.35); color: #97d883; }
+button.sponsored-action.sponsored-accent-4 { background-color: alpha(#6ec6d8, 0.35); color: #8fd3e1; }
+button.sponsored-action.sponsored-accent-5 { background-color: alpha(#5ca8f2, 0.35); color: #8bc0f5; }
+button.sponsored-action.sponsored-accent-6 { background-color: alpha(#ee7aae, 0.35); color: #f29ac1; }
+button.sponsored-action.sponsored-accent-7 { background-color: alpha(#f2c94c, 0.35); color: #f5d776; }

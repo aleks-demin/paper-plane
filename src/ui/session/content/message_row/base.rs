@@ -63,7 +63,7 @@ mod imp {
             row.prepare_message_menu();
 
             let chat_history = utils::ancestor::<_, ui::ChatHistory>(obj);
-            let menu = chat_history.message_menu();
+            let menu = chat_history.message_menu(&row);
 
             menu.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 0, 0)));
             menu.unparent();

@@ -261,11 +261,6 @@ impl MessageIndicators {
             } else {
                 datetime.into()
             }
-        } else if message
-            .and_downcast_ref::<model::SponsoredMessage>()
-            .is_some()
-        {
-            gettext("sponsored")
         } else {
             unreachable!()
         };

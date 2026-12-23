@@ -45,6 +45,7 @@ pub(crate) use self::content::MessagePhoto;
 pub(crate) use self::content::MessageReactions;
 pub(crate) use self::content::MessageReply;
 pub(crate) use self::content::MessageRow;
+pub(crate) use self::content::MessageSponsored;
 pub(crate) use self::content::MessageSticker;
 pub(crate) use self::content::MessageText;
 pub(crate) use self::content::MessageVenue;

@@ -220,6 +220,11 @@ pub(crate) fn photo_size_for_scale_factor(
         .or_else(last)
 }
 
+/// Opens the given URI with the default application.
+pub(crate) fn open_uri(uri: &str) {
+    gtk::UriLauncher::new(uri).launch(gtk::Window::NONE, gio::Cancellable::NONE, |_| {});
+}
+
 pub(crate) fn show_toast<W: IsA<gtk::Widget>>(widget: &W, title: impl Into<glib::GString>) {
     widget
         .ancestor(adw::ToastOverlay::static_type())

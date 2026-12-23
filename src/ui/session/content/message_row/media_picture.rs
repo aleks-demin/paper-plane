@@ -8,7 +8,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
-const MAX_HEIGHT: i32 = 350;
+const DEFAULT_MAX_HEIGHT: i32 = 350;
 
 mod imp {
     use super::*;
@@ -17,6 +17,7 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/media_picture.ui")]
     pub(crate) struct MediaPicture {
         pub(super) aspect_ratio: Cell<f64>,
+        pub(super) max_height: Cell<i32>,
         #[template_child]
         pub(super) picture: TemplateChild<gtk::Picture>,
     }
@@ -76,6 +77,7 @@ mod imp {
             self.parent_constructed();
 
             let obj = self.obj();
+            self.max_height.set(DEFAULT_MAX_HEIGHT);
             obj.set_overflow(gtk::Overflow::Hidden);
 
             self.picture.connect_paintable_notify(clone!(
@@ -95,12 +97,13 @@ mod imp {
     impl WidgetImpl for MediaPicture {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let minimum = self.picture.measure(orientation, for_size).0;
+            let max_height = self.max_height.get().max(1);
 
             if let gtk::Orientation::Horizontal = orientation {
                 let natural = if for_size < 0 {
-                    (MAX_HEIGHT as f64 * self.aspect_ratio.get()) as i32
+                    (max_height as f64 * self.aspect_ratio.get()) as i32
                 } else {
-                    let adjusted_for_size = for_size.min(MAX_HEIGHT);
+                    let adjusted_for_size = for_size.min(max_height);
                     (adjusted_for_size as f64 * self.aspect_ratio.get()) as i32
                 }
                 .max(minimum);
@@ -108,10 +111,10 @@ mod imp {
                 (minimum, natural, -1, -1)
             } else {
                 let natural = if for_size < 0 {
-                    MAX_HEIGHT
+                    max_height
                 } else {
                     let natural = (for_size as f64 / self.aspect_ratio.get()) as i32;
-                    natural.clamp(minimum, MAX_HEIGHT)
+                    natural.clamp(minimum, max_height)
                 };
 
                 (minimum, natural, -1, -1)
@@ -150,6 +153,15 @@ impl MediaPicture {
 
     pub(crate) fn aspect_ratio(&self) -> f64 {
         self.imp().aspect_ratio.get()
+    }
+
+    pub(crate) fn set_max_height(&self, max_height: i32) {
+        if self.imp().max_height.get() == max_height {
+            return;
+        }
+
+        self.imp().max_height.set(max_height);
+        self.queue_resize();
     }
 
     pub(crate) fn set_aspect_ratio(&self, aspect_ratio: f64) {

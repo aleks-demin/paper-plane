@@ -46,6 +46,7 @@
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/photo.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/reactions.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/reply.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/sponsored.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/sticker.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/text.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/venue.ui</file>

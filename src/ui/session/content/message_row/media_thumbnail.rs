@@ -127,6 +127,10 @@ impl MediaThumbnail {
         self.imp().preview.borrow().clone()
     }
 
+    pub(crate) fn set_max_height(&self, max_height: i32) {
+        self.imp().picture.set_max_height(max_height);
+    }
+
     /// Stores the high-resolution thumbnail, if any, so that a higher-quality
     /// preview can be shown once it is downloaded.
     pub(crate) fn set_thumbnail(&self, thumbnail: Option<&tdlib::types::Thumbnail>) {

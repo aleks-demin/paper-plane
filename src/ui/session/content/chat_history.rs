@@ -55,6 +55,7 @@ mod imp {
         pub(super) chat_handler: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) model: RefCell<Option<model::ChatHistoryModel>>,
         pub(super) message_menu: OnceCell<gtk::PopoverMenu>,
+        pub(super) sponsored_list: RefCell<Option<gio::ListStore>>,
         pub(super) jump_stack: RefCell<Vec<super::HistoryPosition>>,
         /// Whether the message the history is anchored at was seen in the
         /// viewport since the history was installed. See the scroll handler
@@ -351,6 +352,33 @@ impl ChatHistory {
         self.root()?.downcast().ok()
     }
 
+    pub(crate) fn remove_sponsored_message(&self, sponsored_message: &model::SponsoredMessage) {
+        let imp = self.imp();
+        let sponsored_list = imp.sponsored_list.borrow();
+        let Some(list) = sponsored_list.as_ref() else {
+            return;
+        };
+
+        for i in 0..list.n_items() {
+            if list.item(i).as_ref() == Some(sponsored_message.upcast_ref::<glib::Object>()) {
+                list.remove(i);
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn remove_all_sponsored_messages(&self) {
+        let imp = self.imp();
+        let sponsored_list = imp.sponsored_list.borrow();
+        let Some(list) = sponsored_list.as_ref() else {
+            return;
+        };
+
+        while list.n_items() > 0 {
+            list.remove(0);
+        }
+    }
+
     fn request_sponsored_message(&self, chat: &model::Chat, list: &gio::ListStore) {
         utils::spawn(clone!(
             #[weak]
@@ -388,8 +416,8 @@ impl ChatHistory {
         }
     }
 
-    pub(crate) fn message_menu(&self) -> &gtk::PopoverMenu {
-        self.imp().message_menu.get_or_init(|| {
+    pub(crate) fn message_menu(&self, row: &ui::MessageRow) -> &gtk::PopoverMenu {
+        let menu = self.imp().message_menu.get_or_init(|| {
             let menu = gtk::Builder::from_resource(
                 "/app/drey/paper-plane/ui/session/content/message_menu.ui",
             )
@@ -403,7 +431,84 @@ impl ChatHistory {
             });
 
             menu
-        })
+        });
+
+        menu.set_menu_model(Some(&Self::build_message_menu_model(row)));
+        menu
+    }
+
+    fn build_message_menu_model(row: &ui::MessageRow) -> gio::Menu {
+        let menu = gio::Menu::new();
+        let section = gio::Menu::new();
+
+        let append_item = |label: &str, action: &str, hide_when_disabled: bool| {
+            let item = gio::MenuItem::new(Some(label), Some(action));
+            if hide_when_disabled {
+                item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+            }
+            item
+        };
+
+        section.append_item(&append_item(
+            &gettext("_React"),
+            "message-row.react-menu",
+            true,
+        ));
+        section.append_item(&append_item(&gettext("_Reply"), "message-row.reply", true));
+        section.append_item(&append_item(&gettext("_Edit"), "message-row.edit", true));
+        section.append_item(&append_item(
+            &gettext("_Copy Text"),
+            "message-row.copy-text",
+            false,
+        ));
+        section.append_item(&append_item(
+            &gettext("Delete for Ever_yone"),
+            "message-row.revoke-delete",
+            true,
+        ));
+        section.append_item(&append_item(
+            &gettext("_Delete for Me"),
+            "message-row.delete",
+            true,
+        ));
+
+        if let Some(sponsored_message) = row.message().downcast_ref::<model::SponsoredMessage>() {
+            let submenu = gio::Menu::new();
+            let mut seen = HashSet::new();
+            let additional_info = sponsored_message.additional_info();
+
+            let mut append_info = |text: String| {
+                if text.is_empty() || !seen.insert(text.clone()) {
+                    return;
+                }
+                let label = text.replace('_', "__");
+                let item = gio::MenuItem::new(Some(&label), None);
+                item.set_action_and_target_value(
+                    Some("message-row.copy-sponsored-info"),
+                    Some(&text.to_variant()),
+                );
+                submenu.append_item(&item);
+            };
+
+            append_info(sponsored_message.sponsor_label());
+            append_info(additional_info);
+
+            if submenu.n_items() > 0 {
+                let submenu_item =
+                    gio::MenuItem::new_submenu(Some(&gettext("_Advertiser Info")), &submenu);
+                section.append_item(&submenu_item);
+            }
+        }
+
+        section.append_item(&append_item(
+            &gettext("_Report Sponsored Message"),
+            "message-row.report",
+            true,
+        ));
+        section.append_item(&append_item(&gettext("Open"), "message-row.open", true));
+
+        menu.append_section(None, &section);
+        menu
     }
 
     pub(crate) fn handle_paste_action(&self) {
@@ -513,6 +618,9 @@ impl ChatHistory {
             // We need to create a list here so that we can append the sponsored message
             // to the chat history in the GtkListView using a GtkFlattenListModel
             let sponsored_message_list = gio::ListStore::new::<model::SponsoredMessage>();
+            self.imp()
+                .sponsored_list
+                .replace(Some(sponsored_message_list.clone()));
             list.append(&sponsored_message_list);
             self.request_sponsored_message(chat, &sponsored_message_list);
 
@@ -520,6 +628,7 @@ impl ChatHistory {
 
             gtk::FlattenListModel::new(Some(list)).upcast()
         } else {
+            self.imp().sponsored_list.replace(None);
             model.clone().upcast()
         }
     }
@@ -907,6 +1016,110 @@ impl ChatHistory {
         let model = model::ChatHistoryModel::new_for_message(&chat, message_id);
 
         self.set_history_model(&chat, &model);
+    }
+
+    /// Opens a link to a Telegram chat or message in the client, or falls
+    /// back to the default URI handler for other links.
+    pub(crate) fn open_telegram_link(&self, url: &str) {
+        let Some(chat) = self.chat() else {
+            utils::open_uri(url);
+            return;
+        };
+        let session = chat.session_();
+        let client_id = session.client_().id();
+        let url = url.to_string();
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let link_type =
+                    match tdlib::functions::get_internal_link_type(url.clone(), client_id).await {
+                        Ok(link_type) => link_type,
+                        Err(e) => {
+                            log::debug!("Failed to resolve Telegram link: {e:?}");
+                            utils::open_uri(&url);
+                            return;
+                        }
+                    };
+
+                match link_type {
+                    tdlib::enums::InternalLinkType::Message(_) => {
+                        let info =
+                            match tdlib::functions::get_message_link_info(url.clone(), client_id)
+                                .await
+                            {
+                                Ok(tdlib::enums::MessageLinkInfo::MessageLinkInfo(info)) => info,
+                                Err(e) => {
+                                    log::debug!("Failed to resolve Telegram message link: {e:?}");
+                                    utils::open_uri(&url);
+                                    return;
+                                }
+                            };
+
+                        if info.chat_id == 0 {
+                            utils::open_uri(&url);
+                            return;
+                        }
+
+                        if let Some(message) = info.message {
+                            obj.jump_to_message_in_chat(info.chat_id, message.id);
+                            return;
+                        }
+
+                        obj.open_chat_in_chat_history(&session, info.chat_id, &url)
+                            .await;
+                    }
+                    tdlib::enums::InternalLinkType::PublicChat(data) => {
+                        match tdlib::functions::search_public_chat(data.chat_username, client_id)
+                            .await
+                        {
+                            Ok(tdlib::enums::Chat::Chat(chat)) => {
+                                obj.open_chat_in_chat_history(&session, chat.id, &url).await;
+                            }
+                            Err(e) => {
+                                log::debug!("Failed to resolve public chat link: {e:?}");
+                                utils::open_uri(&url);
+                            }
+                        }
+                    }
+                    _ => utils::open_uri(&url),
+                }
+            }
+        ));
+    }
+
+    async fn open_chat_in_chat_history(
+        &self,
+        session: &model::ClientStateSession,
+        chat_id: i64,
+        url: &str,
+    ) {
+        if session.try_chat(chat_id).is_none() {
+            let client_id = session.client_().id();
+            if let Err(e) = tdlib::functions::get_chat(chat_id, client_id).await {
+                log::warn!("Failed to download chat {chat_id}: {e:?}");
+                utils::open_uri(url);
+                return;
+            }
+
+            if session.try_chat(chat_id).is_none() {
+                glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            }
+        }
+
+        let Some(chat) = session.try_chat(chat_id) else {
+            log::warn!("Chat {chat_id} is still not known after downloading it");
+            utils::open_uri(url);
+            return;
+        };
+
+        if self.chat().as_ref() == Some(&chat) {
+            return;
+        }
+
+        let session_ui = utils::ancestor::<_, ui::Session>(self);
+        session_ui.select_chat(chat.id());
     }
 
     /// Shows the message with the specified id of the chat with the specified

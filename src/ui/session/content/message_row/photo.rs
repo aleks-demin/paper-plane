@@ -11,7 +11,9 @@ use gtk::CompositeTemplate;
 use crate::model;
 use crate::rich_text;
 use crate::ui;
+use crate::ui::MediaViewer;
 use crate::ui::MessageBaseExt;
+use crate::ui::ViewerEntry;
 
 mod imp {
     use super::*;
@@ -143,9 +145,21 @@ impl MessagePhoto {
     fn update_photo(&self, message: &model::Message) {
         if let tdlib::enums::MessageContent::MessagePhoto(data) = message.content().0 {
             let session = message.chat_().session_();
-            self.imp().photo_tile.set_message(message);
-            self.imp().photo_tile.set_photo(&session, &data.photo);
-            self.imp().photo_tile.set_has_spoiler(data.has_spoiler);
+            let photo_tile = &*self.imp().photo_tile;
+            let chat = message.chat_();
+            let message_id = message.id();
+            let tile_weak = photo_tile.downgrade();
+            photo_tile.set_on_open_callback(move || {
+                let Some(tile) = tile_weak.upgrade() else {
+                    return;
+                };
+                let Some(item) = tile.viewer_item() else {
+                    return;
+                };
+                MediaViewer::present(&tile, &chat, vec![ViewerEntry { item, message_id }], 0);
+            });
+            photo_tile.set_photo(&session, &data.photo);
+            photo_tile.set_has_spoiler(data.has_spoiler);
         }
     }
 }

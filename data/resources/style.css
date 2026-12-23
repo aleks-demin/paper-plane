@@ -715,3 +715,42 @@ splitbutton.small-pill:dir(ltr) > menubutton > button {
 .media-viewer .osd {
   background-color: alpha(black, 0.6);
 }
+
+/* Sponsored messages */
+.sponsored-card {
+  background-color: white;
+  border-radius: 15px;
+  box-shadow: 0 1px alpha(black, 0.1);
+  padding: 6px 8px;
+}
+
+.sponsored-media {
+  border-radius: 10px;
+}
+
+  font-weight: bold;
+}
+
+button.sponsored-action {
+  border-radius: 9999px;
+  padding: 3px 10px;
+  font-weight: bold;
+}
+
+.sponsored-card.sponsored-accent-0 { background-color: alpha(#e17076, 0.18); }
+.sponsored-card.sponsored-accent-1 { background-color: alpha(#faa774, 0.18); }
+.sponsored-card.sponsored-accent-2 { background-color: alpha(#a695e7, 0.18); }
+.sponsored-card.sponsored-accent-3 { background-color: alpha(#7bc862, 0.18); }
+.sponsored-card.sponsored-accent-4 { background-color: alpha(#6ec6d8, 0.18); }
+.sponsored-card.sponsored-accent-5 { background-color: alpha(#5ca8f2, 0.18); }
+.sponsored-card.sponsored-accent-6 { background-color: alpha(#ee7aae, 0.18); }
+.sponsored-card.sponsored-accent-7 { background-color: alpha(#f2c94c, 0.18); }
+
+button.sponsored-action.sponsored-accent-0 { background-color: alpha(#e17076, 0.35); color: #8f353d; }
+button.sponsored-action.sponsored-accent-1 { background-color: alpha(#faa774, 0.35); color: #93552a; }
+button.sponsored-action.sponsored-accent-2 { background-color: alpha(#a695e7, 0.35); color: #5a47a3; }
+button.sponsored-action.sponsored-accent-3 { background-color: alpha(#7bc862, 0.35); color: #357722; }
+button.sponsored-action.sponsored-accent-4 { background-color: alpha(#6ec6d8, 0.35); color: #286e80; }
+button.sponsored-action.sponsored-accent-5 { background-color: alpha(#5ca8f2, 0.35); color: #245b93; }
+button.sponsored-action.sponsored-accent-6 { background-color: alpha(#ee7aae, 0.35); color: #96325f; }
+button.sponsored-action.sponsored-accent-7 { background-color: alpha(#f2c94c, 0.35); color: #80640d; }

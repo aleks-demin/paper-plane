@@ -224,30 +224,6 @@ impl MessageBubble {
         }
     }
 
-    pub(crate) fn update_from_sponsored_message(
-        &self,
-        sponsored_message: &model::SponsoredMessage,
-    ) {
-        let imp = self.imp();
-
-        imp.indicators.set_message(sponsored_message.upcast_ref());
-
-        self.remove_css_class("outgoing");
-
-        if let Some(binding) = imp.sender_binding.take() {
-            binding.unwatch();
-        }
-
-        imp.sender_label
-            .set_label(&sponsored_message.sponsor_label());
-
-        let label_hash = hash_label(&sponsored_message.sponsor_label());
-
-        self.update_sender_color(Some(label_hash));
-
-        imp.sender_label.set_visible(true);
-    }
-
     pub(crate) fn set_prefix(&self, prefix: Option<&gtk::Widget>) {
         self.imp().prefix_bin.set_child(prefix);
     }

@@ -21,7 +21,7 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/text.ui")]
     pub(crate) struct MessageText {
         pub(super) bindings: RefCell<Vec<gtk::ExpressionWatch>>,
-        pub(super) message: glib::WeakRef<glib::Object>,
+        pub(super) message: glib::WeakRef<model::Message>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
     }
@@ -45,7 +45,7 @@ mod imp {
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
-                vec![glib::ParamSpecObject::builder::<glib::Object>("message")
+                vec![glib::ParamSpecObject::builder::<model::Message>("message")
                     .explicit_notify()
                     .build()]
             })
@@ -78,7 +78,7 @@ glib::wrapper! {
 }
 
 impl ui::MessageBaseExt for MessageText {
-    type Message = glib::Object;
+    type Message = model::Message;
 
     fn set_message(&self, message: &Self::Message) {
         let imp = self.imp();
@@ -93,34 +93,17 @@ impl ui::MessageBaseExt for MessageText {
             binding.unwatch();
         }
 
-        if let Some(message) = message.downcast_ref::<model::Message>() {
-            imp.message_bubble.update_from_message(message, false);
+        imp.message_bubble.update_from_message(message, false);
 
-            // Set content rich-text expression
-            let text_binding = model::Message::this_expression("content")
-                .chain_closure::<model::BoxedRichText>(closure!(
-                    |_: model::Message, content: model::BoxedMessageContent| {
-                        model::BoxedRichText(format_message_content_rich_text(content.0))
-                    }
-                ))
-                .bind(&*imp.message_bubble, "rich-text", Some(message));
-            bindings.push(text_binding);
-        } else if let Some(sponsored_message) = message.downcast_ref::<model::SponsoredMessage>() {
-            imp.message_bubble
-                .update_from_sponsored_message(sponsored_message);
-
-            // Set content rich-text expression
-            let text_binding = model::SponsoredMessage::this_expression("content")
-                .chain_closure::<model::BoxedRichText>(closure!(
-                    |_: model::SponsoredMessage, content: model::BoxedMessageContent| {
-                        model::BoxedRichText(format_message_content_rich_text(content.0))
-                    }
-                ))
-                .bind(&*imp.message_bubble, "rich-text", Some(sponsored_message));
-            bindings.push(text_binding);
-        } else {
-            unreachable!("Unexpected message type: {:?}", message);
-        }
+        // Set content rich-text expression
+        let text_binding = model::Message::this_expression("content")
+            .chain_closure::<model::BoxedRichText>(closure!(
+                |_: model::Message, content: model::BoxedMessageContent| {
+                    model::BoxedRichText(format_message_content_rich_text(content.0))
+                }
+            ))
+            .bind(&*imp.message_bubble, "rich-text", Some(message));
+        bindings.push(text_binding);
 
         imp.message.set(Some(message));
         self.notify("message");
