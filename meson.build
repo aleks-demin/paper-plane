@@ -12,8 +12,8 @@ base_id = 'app.drey.PaperPlane'
 
 dependency('glib-2.0', version: '>= 2.72')
 dependency('gio-2.0', version: '>= 2.72')
-dependency('gtk4', version: '>= 4.12')
-dependency('libadwaita-1', version: '>= 1.4')
+dependency('gtk4', version: '>= 4.20')
+dependency('libadwaita-1', version: '>= 1.8')
 dependency('shumate-1.0', version: '>= 1')
 
 # The tdlib-rs build script locates a system-installed TDLib via pkg-config at

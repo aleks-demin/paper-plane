@@ -90,8 +90,8 @@ The following packages are required to build Paper Plane:
 
 - meson
 - cargo
-- GTK >= 4.10 (with the patch included in the build-aux directory)
-- libadwaita >= 1.4
+- GTK >= 4.20 (with the patch included in the build-aux directory)
+- libadwaita >= 1.8
 - libshumate >= 1.0.0
 - libvpx (development headers)
 - [TDLib 1.8.61](https://github.com/tdlib/td/commit/11e254af695060d8890024dd7faa1cc2d6685ef8)
