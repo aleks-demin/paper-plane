@@ -209,39 +209,6 @@ impl MediaThumbnail {
         }
     }
 
-    /// Decodes the image located at `path` on a worker thread and shows it,
-    /// falling back to the minithumbnail preview on error or if the media
-    /// changed meanwhile.
-    pub(crate) fn load_image(&self, path: String) {
-        let generation = self.imp().generation.get();
-
-        utils::spawn(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            async move {
-                let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
-                    .await
-                    .unwrap();
-
-                if obj.imp().generation.get() != generation {
-                    return;
-                }
-
-                match result {
-                    Ok(texture) => {
-                        obj.imp().picture.set_paintable(Some(&texture));
-                    }
-                    Err(e) => {
-                        log::warn!("Error decoding an image: {e:?}");
-                        obj.imp()
-                            .picture
-                            .set_paintable(obj.imp().preview.borrow().as_ref());
-                    }
-                }
-            }
-        ));
-    }
-
     /// Downloads the thumbnail, if the widget is shown, a thumbnail is pending
     /// and the auto-download settings allow it.
     ///

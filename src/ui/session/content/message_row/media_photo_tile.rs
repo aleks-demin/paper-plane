@@ -3,11 +3,12 @@ use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use adw::prelude::*;
 use glib::clone;
 use glib::Properties;
 use gtk::gdk;
+use gtk::gio;
 use gtk::glib;
-use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use super::FileStatus;
@@ -16,6 +17,9 @@ use crate::model::MediaType;
 use crate::ui::BlurOverlay;
 use crate::ui::ViewerItem;
 use crate::utils;
+
+/// The duration of the crossfade animation, in ms.
+const CROSSFADE_DURATION: u32 = 180;
 
 mod imp {
     use super::*;
@@ -34,8 +38,18 @@ mod imp {
         pub(super) click: gtk::GestureClick,
         pub(super) loader: super::super::MediaLoader,
         /// The shared preview component rendering the minithumbnail or the
-        /// high-resolution photo.
+        /// high-resolution photo while the full-resolution photo is not
+        /// displayed yet.
         pub(super) thumbnail: super::super::MediaThumbnail,
+        /// The API to keep track of the animation that fades the thumbnail
+        /// out once the full-resolution photo is ready.
+        pub(super) thumbnail_fade_animation: OnceCell<adw::TimedAnimation>,
+        /// Incremented every time the displayed photo is reset, used to
+        /// discard the results of out-of-date decodes.
+        pub(super) image_generation: Cell<u64>,
+        /// Whether decoding the full-resolution photo has been requested for
+        /// the current generation.
+        pub(super) image_loading: Cell<bool>,
         /// The photo that is currently displayed.
         pub(super) photo: RefCell<Option<tdlib::types::Photo>>,
         /// The callback to invoke when the user opens the media.
@@ -106,6 +120,29 @@ mod imp {
                 }
             ));
             *self.loader_handler_id.borrow_mut() = Some(handler_id);
+
+            let target = adw::CallbackAnimationTarget::new(clone!(
+                #[weak]
+                obj,
+                move |value| {
+                    obj.imp().thumbnail.set_opacity(value);
+                }
+            ));
+            let animation = adw::TimedAnimation::new(&*obj, 1.0, 0.0, CROSSFADE_DURATION, target);
+            animation.set_easing(adw::Easing::EaseOutCubic);
+            animation.set_follow_enable_animations_setting(true);
+            animation.connect_done(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    let imp = obj.imp();
+                    imp.thumbnail.set_visible(false);
+                    imp.thumbnail.set_opacity(1.0);
+                }
+            ));
+            self.thumbnail_fade_animation
+                .set(animation)
+                .expect("animation is uninitialized");
 
             obj.connect_scale_factor_notify(clone!(
                 #[weak]
@@ -179,8 +216,7 @@ impl MediaPhotoTile {
         *imp.photo.borrow_mut() = Some(photo.clone());
 
         imp.thumbnail.bump_generation();
-
-        imp.picture.set_paintable(gdk::Paintable::NONE);
+        self.reset_to_preview();
         self.update_photo_size_with_session(session);
     }
 
@@ -211,6 +247,8 @@ impl MediaPhotoTile {
         self.notify("aspect-ratio");
 
         imp.picture.set_aspect_ratio(aspect_ratio);
+
+        self.reset_to_preview();
 
         imp.thumbnail.set_preview(photo.minithumbnail.as_ref());
         imp.thumbnail.set_thumbnail(None);
@@ -244,7 +282,7 @@ impl MediaPhotoTile {
                 self.disconnect_click_handler();
 
                 if let Some(path) = imp.loader.path() {
-                    imp.thumbnail.load_image(path.to_string());
+                    self.load_image(path.to_string());
                 }
 
                 // Downloaded photos are opened in the media viewer.
@@ -287,6 +325,76 @@ impl MediaPhotoTile {
             // Photos are never uploaded by this client.
             FileStatus::Uploading(_) => {}
         }
+    }
+
+    /// Shows the preview immediately and discards any pending decode of the
+    /// full-resolution photo.
+    fn reset_to_preview(&self) {
+        let imp = self.imp();
+
+        imp.image_generation.set(imp.image_generation.get() + 1);
+        imp.image_loading.set(false);
+
+        if let Some(animation) = imp.thumbnail_fade_animation.get() {
+            animation.pause();
+        }
+        imp.thumbnail.set_opacity(1.0);
+        imp.thumbnail.set_visible(true);
+        imp.picture.set_paintable(gdk::Paintable::NONE);
+    }
+
+    /// Decodes the full-resolution image located at `path` on a worker thread
+    /// and shows it, fading the preview out once it is ready.
+    fn load_image(&self, path: String) {
+        let imp = self.imp();
+
+        if imp.image_loading.get() {
+            return;
+        }
+        imp.image_loading.set(true);
+
+        let generation = imp.image_generation.get();
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                    .await
+                    .unwrap();
+
+                if obj.imp().image_generation.get() != generation {
+                    return;
+                }
+
+                match result {
+                    Ok(texture) => {
+                        obj.imp().picture.set_paintable(Some(&texture));
+                        obj.fade_out_thumbnail();
+                    }
+                    Err(e) => {
+                        log::warn!("Error decoding an image: {e:?}");
+                        obj.imp().image_loading.set(false);
+                    }
+                }
+            }
+        ));
+    }
+
+    /// Fades the thumbnail out over the full-resolution photo.
+    fn fade_out_thumbnail(&self) {
+        let imp = self.imp();
+        let animation = imp
+            .thumbnail_fade_animation
+            .get()
+            .expect("animation is initialized");
+
+        animation.pause();
+        imp.thumbnail.set_visible(true);
+        imp.thumbnail.set_opacity(1.0);
+        animation.set_value_from(1.0);
+        animation.set_value_to(0.0);
+        animation.play();
     }
 
     /// Connects the click gesture to open the media viewer.

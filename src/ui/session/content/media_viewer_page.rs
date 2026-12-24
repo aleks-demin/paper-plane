@@ -1,14 +1,15 @@
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::path::Path;
 use std::path::PathBuf;
 
+use adw::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
-use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use super::super::playback_manager;
@@ -19,6 +20,9 @@ use super::message_row::MediaLoader;
 use crate::model;
 use crate::model::MediaType;
 use crate::utils;
+
+/// The duration of the crossfade animation, in ms.
+const CROSSFADE_DURATION: u32 = 180;
 
 /// The destination of a save operation of a media viewer page.
 #[derive(Clone)]
@@ -35,7 +39,17 @@ mod imp {
     #[derive(Default)]
     pub(crate) struct MediaViewerPage {
         pub(super) overlay: gtk::Overlay,
+        /// The low-resolution preview shown until the media is displayed.
+        pub(super) placeholder_picture: gtk::Picture,
+        /// The picture rendering the decoded photo, shown over the
+        /// placeholder while it fades in.
         pub(super) picture: gtk::Picture,
+        /// The API to keep track of the animation that fades the decoded
+        /// photo in over the placeholder.
+        pub(super) photo_fade_animation: OnceCell<adw::TimedAnimation>,
+        /// The API to keep track of the animation that fades the placeholder
+        /// out to reveal a playing video.
+        pub(super) placeholder_fade_animation: OnceCell<adw::TimedAnimation>,
         /// The video widget rendering the media stream of a video item, with
         /// graphics offload enabled and its own built-in media controls.
         /// Only shown while a stream is bound to it.
@@ -84,16 +98,23 @@ mod imp {
 
             obj.set_layout_manager(Some(gtk::BinLayout::new()));
 
-            self.picture.set_hexpand(true);
-            self.picture.set_vexpand(true);
-            self.overlay.set_child(Some(&self.picture));
-
+            // The video is the bottom layer so that the placeholder can fade
+            // out above it without animating the graphics-offloaded video.
             self.video.set_hexpand(true);
             self.video.set_vexpand(true);
             self.video
                 .set_graphics_offload(gtk::GraphicsOffloadEnabled::Enabled);
             self.video.set_visible(false);
-            self.overlay.add_overlay(&self.video);
+            self.overlay.set_child(Some(&self.video));
+
+            self.placeholder_picture.set_hexpand(true);
+            self.placeholder_picture.set_vexpand(true);
+            self.overlay.add_overlay(&self.placeholder_picture);
+
+            self.picture.set_hexpand(true);
+            self.picture.set_vexpand(true);
+            self.picture.set_visible(false);
+            self.overlay.add_overlay(&self.picture);
 
             self.click.set_button(1);
             self.overlay.add_controller(self.click.clone());
@@ -116,6 +137,54 @@ mod imp {
                     obj.handle_page_click();
                 }
             ));
+
+            let photo_target = adw::CallbackAnimationTarget::new(clone!(
+                #[weak]
+                obj,
+                move |value| {
+                    obj.imp().picture.set_opacity(value);
+                }
+            ));
+            let photo_animation =
+                adw::TimedAnimation::new(&*obj, 0.0, 1.0, CROSSFADE_DURATION, photo_target);
+            photo_animation.set_easing(adw::Easing::EaseOutCubic);
+            photo_animation.set_follow_enable_animations_setting(true);
+            photo_animation.connect_done(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    let imp = obj.imp();
+                    imp.picture.set_opacity(1.0);
+                    imp.placeholder_picture.set_visible(false);
+                }
+            ));
+            self.photo_fade_animation
+                .set(photo_animation)
+                .expect("animation is uninitialized");
+
+            let placeholder_target = adw::CallbackAnimationTarget::new(clone!(
+                #[weak]
+                obj,
+                move |value| {
+                    obj.imp().placeholder_picture.set_opacity(value);
+                }
+            ));
+            let placeholder_animation =
+                adw::TimedAnimation::new(&*obj, 1.0, 0.0, CROSSFADE_DURATION, placeholder_target);
+            placeholder_animation.set_easing(adw::Easing::EaseOutCubic);
+            placeholder_animation.set_follow_enable_animations_setting(true);
+            placeholder_animation.connect_done(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    let imp = obj.imp();
+                    imp.placeholder_picture.set_visible(false);
+                    imp.placeholder_picture.set_opacity(1.0);
+                }
+            ));
+            self.placeholder_fade_animation
+                .set(placeholder_animation)
+                .expect("animation is uninitialized");
         }
 
         fn dispose(&self) {
@@ -170,8 +239,8 @@ impl MediaViewerPage {
         *imp.playback.borrow_mut() = playback.cloned();
 
         let placeholder = item.placeholder().cloned();
-        imp.picture.set_paintable(placeholder.as_ref());
         *imp.placeholder.borrow_mut() = placeholder;
+        self.show_placeholder_immediately();
 
         let media_type = match &item {
             ViewerItem::Photo { .. } => MediaType::Photo,
@@ -210,7 +279,7 @@ impl MediaViewerPage {
 
         match &*imp.item.borrow() {
             Some(ViewerItem::Photo { .. }) => {
-                imp.picture.set_paintable(imp.placeholder.borrow().as_ref());
+                self.show_placeholder_immediately();
 
                 self.maybe_decode_photo();
             }
@@ -245,8 +314,74 @@ impl MediaViewerPage {
         }
 
         self.reset_playback_ui();
+        self.show_placeholder_immediately();
+    }
 
-        imp.picture.set_paintable(imp.placeholder.borrow().as_ref());
+    /// Stops any crossfade animation in progress.
+    fn stop_transitions(&self) {
+        let imp = self.imp();
+
+        if let Some(animation) = imp.photo_fade_animation.get() {
+            animation.pause();
+        }
+        if let Some(animation) = imp.placeholder_fade_animation.get() {
+            animation.pause();
+        }
+    }
+
+    /// Shows the low-resolution placeholder immediately over all other
+    /// layers, cancelling any transition in progress.
+    fn show_placeholder_immediately(&self) {
+        let imp = self.imp();
+
+        self.stop_transitions();
+
+        imp.placeholder_picture
+            .set_paintable(imp.placeholder.borrow().as_ref());
+        imp.placeholder_picture.set_opacity(1.0);
+        imp.placeholder_picture.set_visible(true);
+        imp.picture.set_paintable(gdk::Paintable::NONE);
+        imp.picture.set_opacity(1.0);
+        imp.picture.set_visible(false);
+    }
+
+    /// Fades the decoded photo in over the placeholder.
+    fn show_photo_with_transition(&self, texture: &gdk::Texture) {
+        let imp = self.imp();
+
+        self.stop_transitions();
+        imp.placeholder_picture.set_opacity(1.0);
+        imp.placeholder_picture.set_visible(true);
+        imp.picture.set_paintable(Some(texture));
+        imp.picture.set_opacity(0.0);
+        imp.picture.set_visible(true);
+
+        let animation = imp
+            .photo_fade_animation
+            .get()
+            .expect("animation is initialized");
+        animation.set_value_from(0.0);
+        animation.set_value_to(1.0);
+        animation.play();
+    }
+
+    /// Fades the placeholder out to reveal the playing video beneath it.
+    fn fade_out_placeholder(&self) {
+        let imp = self.imp();
+
+        self.stop_transitions();
+        imp.placeholder_picture
+            .set_paintable(imp.placeholder.borrow().as_ref());
+        imp.placeholder_picture.set_opacity(1.0);
+        imp.placeholder_picture.set_visible(true);
+
+        let animation = imp
+            .placeholder_fade_animation
+            .get()
+            .expect("animation is initialized");
+        animation.set_value_from(1.0);
+        animation.set_value_to(0.0);
+        animation.play();
     }
 
     /// Unbinds the media stream and hides the video widget of this page.
@@ -257,8 +392,7 @@ impl MediaViewerPage {
             imp.is_stream_bound.set(false);
             imp.video.set_media_stream(gtk::MediaStream::NONE);
             imp.video.set_visible(false);
-            imp.picture.set_paintable(imp.placeholder.borrow().as_ref());
-            imp.picture.set_visible(true);
+            self.show_placeholder_immediately();
         }
     }
 
@@ -286,7 +420,7 @@ impl MediaViewerPage {
         media.set_loop(is_animation);
 
         imp.is_stream_bound.set(false);
-        imp.picture.set_paintable(imp.placeholder.borrow().as_ref());
+        self.show_placeholder_immediately();
 
         let generation = imp.generation.get();
 
@@ -316,6 +450,7 @@ impl MediaViewerPage {
                     imp.video.set_visible(true);
 
                     media.play();
+                    page.fade_out_placeholder();
                 }
             ),
             clone!(
@@ -390,11 +525,14 @@ impl MediaViewerPage {
                 match result {
                     Ok(texture) => {
                         let imp = obj.imp();
+                        let texture: gdk::Texture = texture.into();
 
-                        *imp.placeholder.borrow_mut() = Some(texture.clone().into());
+                        *imp.placeholder.borrow_mut() = Some(texture.clone());
 
                         if imp.displayed.get() {
-                            imp.picture.set_paintable(Some(&texture));
+                            obj.show_photo_with_transition(&texture);
+                        } else {
+                            imp.placeholder_picture.set_paintable(Some(&texture));
                         }
                     }
                     Err(e) => {

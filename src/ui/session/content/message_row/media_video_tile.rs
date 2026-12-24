@@ -3,11 +3,11 @@ use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use adw::prelude::*;
 use glib::clone;
 use glib::Properties;
 use gtk::gdk;
 use gtk::glib;
-use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use super::FileStatus;
@@ -17,6 +17,8 @@ use crate::ui::BlurOverlay;
 use crate::ui::ViewerItem;
 
 const ANIMATION_INDICATOR_LABEL: &str = "GIF";
+/// The duration of the crossfade animation, in ms.
+const CROSSFADE_DURATION: u32 = 180;
 
 /// The details of the video or animation shown by a tile.
 struct MediaDetails<'a> {
@@ -79,6 +81,9 @@ mod imp {
         /// The shared preview component rendering the minithumbnail or the
         /// high-resolution thumbnail.
         pub(super) thumbnail: super::super::MediaThumbnail,
+        /// The API to keep track of the animation that fades the thumbnail
+        /// out once the media starts playing.
+        pub(super) thumbnail_fade_animation: OnceCell<adw::TimedAnimation>,
         /// Whether the playback was paused with an explicit user action.
         ///
         /// A playback paused this way is never resumed automatically,
@@ -164,6 +169,29 @@ mod imp {
                 }
             ));
             *self.loader_handler_id.borrow_mut() = Some(handler_id);
+
+            let target = adw::CallbackAnimationTarget::new(clone!(
+                #[weak]
+                obj,
+                move |value| {
+                    obj.imp().thumbnail.set_opacity(value);
+                }
+            ));
+            let animation = adw::TimedAnimation::new(&*obj, 1.0, 0.0, CROSSFADE_DURATION, target);
+            animation.set_easing(adw::Easing::EaseOutCubic);
+            animation.set_follow_enable_animations_setting(true);
+            animation.connect_done(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    let imp = obj.imp();
+                    imp.thumbnail.set_visible(false);
+                    imp.thumbnail.set_opacity(1.0);
+                }
+            ));
+            self.thumbnail_fade_animation
+                .set(animation)
+                .expect("animation is uninitialized");
         }
 
         fn dispose(&self) {
@@ -489,7 +517,7 @@ impl MediaVideoTile {
 
         // Show the preview, so that the tile is not empty once the
         // media stream is closed.
-        self.try_show_thumbnail();
+        self.restore_thumbnail();
     }
 
     /// Prepares the media stream from the bound file if it has been downloaded
@@ -554,6 +582,36 @@ impl MediaVideoTile {
 
         media.play();
         imp.pending_play.set(false);
+
+        self.fade_out_thumbnail();
+    }
+
+    /// Fades the thumbnail out over the playing media.
+    fn fade_out_thumbnail(&self) {
+        let imp = self.imp();
+        let animation = imp
+            .thumbnail_fade_animation
+            .get()
+            .expect("animation is initialized");
+
+        animation.pause();
+        imp.thumbnail.set_visible(true);
+        imp.thumbnail.set_opacity(1.0);
+        animation.set_value_from(1.0);
+        animation.set_value_to(0.0);
+        animation.play();
+    }
+
+    /// Shows the thumbnail immediately, cancelling any fade in progress.
+    fn restore_thumbnail(&self) {
+        let imp = self.imp();
+
+        if let Some(animation) = imp.thumbnail_fade_animation.get() {
+            animation.pause();
+        }
+        imp.thumbnail.set_opacity(1.0);
+        imp.thumbnail.set_visible(true);
+        self.try_show_thumbnail();
     }
 
     /// Pauses the playback because the content went out of sight.
