@@ -18,7 +18,6 @@ use gtk::CompositeTemplate;
 
 pub(crate) use self::contacts_window::ContactsWindow;
 pub(crate) use self::contacts_window::Row as ContactRow;
-pub(crate) use self::content::Background;
 pub(crate) use self::content::ChatActionBar;
 pub(crate) use self::content::ChatHistory;
 pub(crate) use self::content::ChatHistoryRow;

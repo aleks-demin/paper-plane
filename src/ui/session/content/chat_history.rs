@@ -52,7 +52,6 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_history.ui")]
     pub(crate) struct ChatHistory {
         pub(super) chat: glib::WeakRef<model::Chat>,
-        pub(super) chat_handler: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) model: RefCell<Option<model::ChatHistoryModel>>,
         pub(super) message_menu: OnceCell<gtk::PopoverMenu>,
         pub(super) sponsored_list: RefCell<Option<gio::ListStore>>,
@@ -83,8 +82,6 @@ mod imp {
         >,
         #[template_child]
         pub(super) window_title: TemplateChild<adw::WindowTitle>,
-        #[template_child]
-        pub(super) background: TemplateChild<ui::Background>,
         #[template_child]
         pub(super) scrolled_window: TemplateChild<gtk::ScrolledWindow>,
         #[template_child]
@@ -544,7 +541,6 @@ impl ChatHistory {
         imp.jump_anchor_seen.set(false);
 
         if let Some(chat) = old_chat {
-            chat.disconnect(imp.chat_handler.replace(None).unwrap());
             perform_chat_action(chat.as_ref(), tdlib::functions::close_chat);
         }
 
@@ -583,17 +579,6 @@ impl ChatHistory {
             } else {
                 model::ChatHistoryModel::new(chat)
             };
-
-            let handler = chat.connect_new_message(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                move |_, msg| {
-                    if msg.is_outgoing() {
-                        obj.imp().background.animate();
-                    }
-                }
-            ));
-            imp.chat_handler.replace(Some(handler));
 
             self.set_history_model(chat, &model);
 

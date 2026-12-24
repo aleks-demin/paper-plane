@@ -61,8 +61,6 @@ mod imp {
         #[template_child]
         pub(super) archive_unread_label: TemplateChild<gtk::Label>,
         #[template_child]
-        pub(super) snow: TemplateChild<ui::Snow>,
-        #[template_child]
         pub(super) folder_bar: TemplateChild<ui::SidebarChatFolderBar>,
     }
 

@@ -1,4 +1,3 @@
-mod background;
 mod chat_action_bar;
 mod chat_history;
 mod chat_history_row;
@@ -16,7 +15,6 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::CompositeTemplate;
 
-pub(crate) use self::background::Background;
 pub(crate) use self::chat_action_bar::ChatActionBar;
 pub(crate) use self::chat_history::ChatHistory;
 pub(crate) use self::chat_history_row::ChatHistoryRow;

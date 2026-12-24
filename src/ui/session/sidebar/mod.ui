@@ -188,12 +188,6 @@
                       </object>
                     </child>
 
-                    <child type="overlay">
-                      <object class="PaplSnow" id="snow">
-                        <property name="sensitive">False</property>
-                      </object>
-                    </child>
-
                   </object>
                 </child>
 

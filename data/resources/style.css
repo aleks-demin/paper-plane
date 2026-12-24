@@ -728,9 +728,6 @@ splitbutton.small-pill:dir(ltr) > menubutton > button {
   border-radius: 10px;
 }
 
-  font-weight: bold;
-}
-
 button.sponsored-action {
   border-radius: 9999px;
   padding: 3px 10px;
