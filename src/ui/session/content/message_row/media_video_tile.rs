@@ -42,6 +42,9 @@ mod imp {
         /// tile, used by the album grid to compute the tile size.
         #[property(get, default = 1.0)]
         pub(super) aspect_ratio: Cell<f64>,
+        /// Whether the media is shown fully over a blurred backdrop instead
+        /// of being cropped to fill the tile.
+        pub(super) fit_mode: Cell<bool>,
         pub(super) overlay: gtk::Overlay,
         pub(super) spoiler_overlay: OnceCell<BlurOverlay>,
         pub(super) picture: super::super::MediaPicture,
@@ -267,6 +270,45 @@ impl Default for MediaVideoTile {
 /// A tile of a media album (or a single media message) showing a video or an
 /// animation (GIF).
 impl MediaVideoTile {
+    /// Sets whether the media is shown fully over a blurred backdrop instead
+    /// of being cropped to fill the tile.
+    ///
+    /// This is used for single videos and animations, whose tile can be wider
+    /// than the media because of a caption. Album tiles keep the default
+    /// cropping behavior.
+    pub(crate) fn set_fit_mode(&self, fit_mode: bool) {
+        let imp = self.imp();
+
+        if imp.fit_mode.get() == fit_mode {
+            return;
+        }
+
+        imp.fit_mode.set(fit_mode);
+        imp.picture.set_content_fit(if fit_mode {
+            gtk::ContentFit::Contain
+        } else {
+            gtk::ContentFit::Cover
+        });
+        if !fit_mode {
+            imp.picture.set_backdrop(None::<&gdk::Paintable>);
+        }
+        imp.thumbnail.set_fit_mode(fit_mode);
+    }
+
+    /// Updates the blurred backdrop of the main picture, which is shown while
+    /// an animation is playing.
+    fn update_picture_backdrop(&self) {
+        let imp = self.imp();
+
+        if !imp.fit_mode.get() {
+            imp.picture.set_backdrop(None::<&gdk::Paintable>);
+            return;
+        }
+
+        let texture = imp.thumbnail.current_texture();
+        imp.picture.set_backdrop(texture.as_ref());
+    }
+
     /// Sets whether the media of this tile must be hidden under a spoiler
     /// overlay.
     pub(crate) fn set_has_spoiler(&self, has_spoiler: bool) {
@@ -348,6 +390,7 @@ impl MediaVideoTile {
         self.update_indicator();
 
         imp.picture.set_paintable(gdk::Paintable::NONE);
+        imp.picture.set_backdrop(None::<&gdk::Paintable>);
 
         imp.aspect_ratio.set(aspect_ratio);
         self.notify("aspect-ratio");
@@ -512,6 +555,7 @@ impl MediaVideoTile {
 
         imp.pending_play.set(false);
         imp.media_prepared.set(false);
+        imp.picture.set_backdrop(None::<&gdk::Paintable>);
 
         self.disconnect_click_handler();
 
@@ -583,6 +627,7 @@ impl MediaVideoTile {
         media.play();
         imp.pending_play.set(false);
 
+        self.update_picture_backdrop();
         self.fade_out_thumbnail();
     }
 

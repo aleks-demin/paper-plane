@@ -157,11 +157,13 @@ impl MessageVideo {
         match content {
             tdlib::enums::MessageContent::MessageAnimation(data) => {
                 video_tile.clear_on_open_callback();
+                video_tile.set_fit_mode(true);
                 video_tile.set_animation(session, &data.animation);
                 video_tile.set_has_spoiler(data.has_spoiler);
             }
             tdlib::enums::MessageContent::MessageVideo(data) => {
                 let chat = message.chat_();
+                video_tile.set_fit_mode(true);
                 let message_id = message.id();
                 let tile_weak = video_tile.downgrade();
                 video_tile.set_on_open_callback(move || {

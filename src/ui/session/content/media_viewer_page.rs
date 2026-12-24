@@ -19,6 +19,7 @@ use super::message_row::FileStatus;
 use super::message_row::MediaLoader;
 use crate::model;
 use crate::model::MediaType;
+use crate::ui::BlurredPicture;
 use crate::utils;
 
 /// The duration of the crossfade animation, in ms.
@@ -40,7 +41,7 @@ mod imp {
     pub(crate) struct MediaViewerPage {
         pub(super) overlay: gtk::Overlay,
         /// The low-resolution preview shown until the media is displayed.
-        pub(super) placeholder_picture: gtk::Picture,
+        pub(super) placeholder_picture: BlurredPicture,
         /// The picture rendering the decoded photo, shown over the
         /// placeholder while it fades in.
         pub(super) picture: gtk::Picture,
@@ -109,6 +110,7 @@ mod imp {
 
             self.placeholder_picture.set_hexpand(true);
             self.placeholder_picture.set_vexpand(true);
+            self.placeholder_picture.set_blurred(true);
             self.overlay.add_overlay(&self.placeholder_picture);
 
             self.picture.set_hexpand(true);

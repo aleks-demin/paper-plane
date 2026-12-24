@@ -5,25 +5,21 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
-use super::album_layout::PhysicalSize;
-use super::album_layout::{self};
+use super::album_layout::{self, AlbumLayout, PhysicalSize, Rect};
 
-/// The natural width the album asks for.
-///
-/// It must be larger than the widest content the message bubble will ever
-/// allocate (including its padding and the negative margins of the album),
-/// so that the album always fills the whole bubble. The actual layout is
-/// computed from the allocated width, so the excess width is never visible.
-const NATURAL_WIDTH: i32 = 480;
+/// The maximum width an album is laid out at.
+const MAX_WIDTH: f64 = 480.0;
+/// The maximum height an album is laid out at, matching single media.
+const MAX_HEIGHT: f64 = 350.0;
+/// The minimum width of a tile, used by the layout to avoid tiny slivers.
+const MIN_TILE_WIDTH: f64 = 80.0;
 
 /// The minimum width the album may be allocated with.
 ///
 /// GTK adds the CSS margins of the album to the measured sizes. The album is
 /// styled with negative horizontal margins inside the message bubble, so the
 /// minimum requested here must at least compensate them to avoid a negative
-/// size request. The minimum height is measured without a width hint, so the
-/// height is computed at this width to keep it smaller than the natural
-/// height at any larger width.
+/// size request.
 const MIN_WIDTH: i32 = 16;
 /// The minimum height requested by the vertical measurement, compensating
 /// the negative vertical margins of the album.
@@ -96,23 +92,29 @@ mod imp {
                 return (MIN_WIDTH, MIN_WIDTH, -1, -1);
             }
 
+            let spacing = self.spacing.get();
+            let layout = super::calculate_layout(&children, spacing);
+            let natural_width = layout.width.round().max(MIN_WIDTH as f64) as i32;
+            let natural_height = layout.height.round().max(MIN_HEIGHT as f64) as i32;
+
             match orientation {
-                gtk::Orientation::Horizontal => (MIN_WIDTH, NATURAL_WIDTH, -1, -1),
+                gtk::Orientation::Horizontal => {
+                    (MIN_WIDTH.min(natural_width), natural_width, -1, -1)
+                }
                 // `Orientation` is non-exhaustive, but only has two
                 // variants.
                 _ => {
-                    // The minimum height is measured without a width hint,
-                    // so the layout is computed at the minimum width, whose
-                    // height is smaller than at any larger width.
-                    let width = if for_size > 0 {
-                        for_size as f64
+                    if for_size > 0 {
+                        let height = super::scaled_height(&layout, for_size as f64)
+                            .max(MIN_HEIGHT as f64)
+                            .round() as i32;
+                        (height, height, -1, -1)
                     } else {
-                        MIN_WIDTH as f64
-                    };
-                    let height = super::layout_height(&children, width, self.spacing.get());
-                    let height = height.max(MIN_HEIGHT);
-
-                    (height, height, -1, -1)
+                        let min_height = super::scaled_height(&layout, MIN_WIDTH as f64)
+                            .max(MIN_HEIGHT as f64)
+                            .round() as i32;
+                        (min_height, natural_height, -1, -1)
+                    }
                 }
             }
         }
@@ -124,18 +126,28 @@ mod imp {
             }
 
             let spacing = self.spacing.get();
-            let rects = album_layout::calculate_album_grid(
-                &children_sizes(&children),
-                width as f64,
-                spacing,
-            );
-            let total_height = max_height(&rects);
+            let layout = super::calculate_layout(&children, spacing);
+            let scale = if width > 0 && layout.width > 0.0 {
+                width as f64 / layout.width
+            } else {
+                1.0
+            };
+            let rects = if (scale - 1.0).abs() > f64::EPSILON {
+                scale_rects(&layout.rects, scale)
+            } else {
+                layout.rects
+            };
+            let (content_width, total_height) = bounds(&rects);
 
             let rtl = is_rtl(widget);
-            // Mirrors the x coordinate of a rect for right-to-left layouts.
-            let mirror_x = |rect: &album_layout::Rect| -> f64 {
+            let offset = if rtl {
+                (width as f64 - content_width).max(0.0)
+            } else {
+                0.0
+            };
+            let mirror_x = |rect: &Rect| -> f64 {
                 if rtl {
-                    width as f64 - rect.x - rect.width
+                    offset + content_width - rect.x - rect.width
                 } else {
                     rect.x
                 }
@@ -145,8 +157,8 @@ mod imp {
             // only on their outer corners.
             for ((child, _), rect) in children.iter().zip(rects.iter()) {
                 let x = mirror_x(rect);
-                let at_left = x <= EPSILON;
-                let at_right = x + rect.width >= width as f64 - EPSILON;
+                let at_left = x <= offset + EPSILON;
+                let at_right = x + rect.width >= offset + content_width - EPSILON;
                 let at_top = rect.y <= EPSILON;
                 let at_bottom = rect.y + rect.height >= total_height - EPSILON;
 
@@ -220,21 +232,55 @@ fn layout_children(widget: &gtk::Widget) -> Vec<(gtk::Widget, PhysicalSize)> {
     children
 }
 
-fn children_sizes(children: &[(gtk::Widget, PhysicalSize)]) -> Vec<PhysicalSize> {
-    children.iter().map(|(_, size)| *size).collect()
+/// Computes the natural layout of the album inside its bounding box.
+fn calculate_layout(children: &[(gtk::Widget, PhysicalSize)], spacing: f64) -> AlbumLayout {
+    let sizes: Vec<PhysicalSize> = children.iter().map(|(_, size)| *size).collect();
+    album_layout::calculate_album_grid(
+        &sizes,
+        MAX_WIDTH,
+        MAX_HEIGHT,
+        MIN_TILE_WIDTH,
+        spacing,
+    )
 }
 
-/// The height of the album grid laid out at the given width.
-fn layout_height(children: &[(gtk::Widget, PhysicalSize)], width: f64, spacing: f64) -> i32 {
-    let rects = album_layout::calculate_album_grid(&children_sizes(children), width, spacing);
-    max_height(&rects).round() as i32
+/// The height of the album when it is allocated the given width.
+///
+/// The album keeps its aspect ratio when it shrinks or grows to fill the
+/// bubble width.
+fn scaled_height(layout: &AlbumLayout, width: f64) -> f64 {
+    let scale = (width / layout.width.max(1.0)).max(0.0);
+    layout.height * scale
 }
 
-fn max_height(rects: &[album_layout::Rect]) -> f64 {
+/// Scales the rects of the layout uniformly down by the given factor.
+fn scale_rects(rects: &[Rect], factor: f64) -> Vec<Rect> {
     rects
         .iter()
-        .map(|rect| rect.y + rect.height)
-        .fold(0.0, f64::max)
+        .map(|rect| {
+            let left = (rect.x * factor).round();
+            let right = ((rect.x + rect.width) * factor).round();
+            let top = (rect.y * factor).round();
+            let bottom = ((rect.y + rect.height) * factor).round();
+
+            Rect {
+                x: left,
+                y: top,
+                width: (right - left).max(1.0),
+                height: (bottom - top).max(1.0),
+            }
+        })
+        .collect()
+}
+
+fn bounds(rects: &[Rect]) -> (f64, f64) {
+    let mut width = 0.0_f64;
+    let mut height = 0.0_f64;
+    for rect in rects {
+        width = width.max(rect.x + rect.width);
+        height = height.max(rect.y + rect.height);
+    }
+    (width, height)
 }
 
 /// Whether the widget is laid out from right to left.

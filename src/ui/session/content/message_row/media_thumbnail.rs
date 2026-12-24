@@ -43,6 +43,11 @@ mod imp {
         /// The high-resolution thumbnail, if any. The thumbnail is downloaded
         /// on show and used as a higher-quality preview once it is ready.
         pub(super) thumbnail: RefCell<Option<tdlib::types::Thumbnail>>,
+        /// The decoded high-resolution thumbnail, if it has been loaded.
+        pub(super) thumbnail_texture: RefCell<Option<gdk::MemoryTexture>>,
+        /// Whether the preview is shown fully over a blurred backdrop instead
+        /// of being cropped to fill the tile.
+        pub(super) fit_mode: Cell<bool>,
         /// The file id of the thumbnail that should be downloaded once the
         /// widget is shown, or 0 if there is none.
         pub(super) pending_thumbnail_file_id: Cell<i32>,
@@ -103,6 +108,24 @@ impl Default for MediaThumbnail {
 }
 
 impl MediaThumbnail {
+    /// Sets whether the preview is shown fully over a blurred backdrop instead
+    /// of being cropped to fill the tile.
+    pub(crate) fn set_fit_mode(&self, fit_mode: bool) {
+        let imp = self.imp();
+
+        if imp.fit_mode.get() == fit_mode {
+            return;
+        }
+
+        imp.fit_mode.set(fit_mode);
+        imp.picture.set_content_fit(if fit_mode {
+            gtk::ContentFit::Contain
+        } else {
+            gtk::ContentFit::Cover
+        });
+        self.apply_display_state();
+    }
+
     /// Sets the low-resolution preview of the media, decoded from the given
     /// minithumbnail. The preview is shown while the high-resolution thumbnail
     /// is not downloaded, so that the tile is never empty.
@@ -110,15 +133,64 @@ impl MediaThumbnail {
         let imp = self.imp();
 
         let preview = minithumbnail.and_then(utils::texture_from_minithumbnail);
-        imp.picture.set_paintable(preview.as_ref());
         *imp.preview.borrow_mut() = preview;
+        imp.thumbnail_texture.borrow_mut().take();
+        self.apply_display_state();
     }
 
     /// Shows the low-resolution preview, falling back to an empty paintable
     /// if there is none.
     pub(crate) fn show_preview(&self) {
+        self.imp().thumbnail_texture.borrow_mut().take();
+        self.apply_display_state();
+    }
+
+    /// Applies the current preview or thumbnail to the picture according to
+    /// the fit mode.
+    fn apply_display_state(&self) {
         let imp = self.imp();
-        imp.picture.set_paintable(imp.preview.borrow().as_ref());
+        let thumbnail = imp.thumbnail_texture.borrow().clone();
+        let preview = imp.preview.borrow().clone();
+
+        if imp.fit_mode.get() {
+            imp.picture.set_content_fit(gtk::ContentFit::Contain);
+
+            if let Some(thumbnail) = thumbnail.as_ref() {
+                imp.picture.set_paintable(Some(thumbnail));
+                imp.picture.set_blurred(false);
+                imp.picture.set_backdrop(Some(thumbnail));
+            } else {
+                // Hide the pixelated low-resolution foreground while loading,
+                // showing only the blurred preview as a backdrop.
+                imp.picture.set_paintable(None::<&gdk::Paintable>);
+                imp.picture.set_blurred(false);
+                imp.picture.set_backdrop(preview.as_ref());
+            }
+        } else {
+            imp.picture.set_content_fit(gtk::ContentFit::Cover);
+            imp.picture.set_backdrop(None::<&gdk::Paintable>);
+
+            if let Some(thumbnail) = thumbnail.as_ref() {
+                imp.picture.set_paintable(Some(thumbnail));
+                imp.picture.set_blurred(false);
+            } else {
+                imp.picture.set_paintable(preview.as_ref());
+                imp.picture.set_blurred(preview.is_some());
+            }
+        }
+    }
+
+    /// Returns the best available texture for a blurred backdrop: the
+    /// high-resolution thumbnail if it has been loaded, otherwise the
+    /// low-resolution preview.
+    pub(crate) fn current_texture(&self) -> Option<gdk::Texture> {
+        let imp = self.imp();
+
+        if let Some(thumbnail) = imp.thumbnail_texture.borrow().as_ref() {
+            return Some(thumbnail.clone().upcast::<gdk::Texture>());
+        }
+
+        imp.preview.borrow().clone()
     }
 
     /// Returns the low-resolution preview decoded from the minithumbnail, if
@@ -137,12 +209,14 @@ impl MediaThumbnail {
         let imp = self.imp();
 
         *imp.thumbnail.borrow_mut() = thumbnail.cloned();
+        imp.thumbnail_texture.borrow_mut().take();
         imp.pending_thumbnail_file_id.set(
             thumbnail
                 .filter(|t| !t.file.local.is_downloading_completed)
                 .map(|t| t.file.id)
                 .unwrap_or(0),
         );
+        self.apply_display_state();
     }
 
     /// Increments the generation counter, used to discard the results of
@@ -159,12 +233,12 @@ impl MediaThumbnail {
 
         let thumbnail_ref = imp.thumbnail.borrow();
         let Some(thumbnail) = thumbnail_ref.as_ref() else {
-            imp.picture.set_paintable(imp.preview.borrow().as_ref());
+            self.show_preview();
             return;
         };
 
         if !thumbnail.file.local.is_downloading_completed {
-            imp.picture.set_paintable(imp.preview.borrow().as_ref());
+            self.show_preview();
             return;
         }
 
@@ -200,13 +274,8 @@ impl MediaThumbnail {
     /// Shows the thumbnail as a higher-quality preview if it has been
     /// downloaded and decoded, falling back to the minithumbnail preview.
     fn show_thumbnail_texture(&self, texture: Option<&gdk::MemoryTexture>) {
-        let imp = self.imp();
-
-        if let Some(texture) = texture {
-            imp.picture.set_paintable(Some(texture));
-        } else {
-            imp.picture.set_paintable(imp.preview.borrow().as_ref());
-        }
+        *self.imp().thumbnail_texture.borrow_mut() = texture.cloned();
+        self.apply_display_state();
     }
 
     /// Downloads the thumbnail, if the widget is shown, a thumbnail is pending

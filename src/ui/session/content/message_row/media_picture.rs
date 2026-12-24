@@ -8,6 +8,8 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+use crate::ui::BlurredPicture;
+
 const DEFAULT_MAX_HEIGHT: i32 = 350;
 
 mod imp {
@@ -19,7 +21,7 @@ mod imp {
         pub(super) aspect_ratio: Cell<f64>,
         pub(super) max_height: Cell<i32>,
         #[template_child]
-        pub(super) picture: TemplateChild<gtk::Picture>,
+        pub(super) picture: TemplateChild<BlurredPicture>,
     }
 
     #[glib::object_subclass]
@@ -80,10 +82,10 @@ mod imp {
             self.max_height.set(DEFAULT_MAX_HEIGHT);
             obj.set_overflow(gtk::Overflow::Hidden);
 
-            self.picture.connect_paintable_notify(clone!(
+            self.picture.connect_notify_local(Some("paintable"), clone!(
                 #[weak]
                 obj,
-                move |_| {
+                move |_, _| {
                     obj.notify("paintable");
                 }
             ));
@@ -149,6 +151,18 @@ impl MediaPicture {
 
     pub(crate) fn set_paintable(&self, paintable: Option<&impl IsA<gdk::Paintable>>) {
         self.imp().picture.set_paintable(paintable);
+    }
+
+    pub(crate) fn set_backdrop(&self, backdrop: Option<&impl IsA<gdk::Paintable>>) {
+        self.imp().picture.set_backdrop(backdrop);
+    }
+
+    pub(crate) fn set_blurred(&self, blurred: bool) {
+        self.imp().picture.set_blurred(blurred);
+    }
+
+    pub(crate) fn set_content_fit(&self, content_fit: gtk::ContentFit) {
+        self.imp().picture.set_content_fit(content_fit);
     }
 
     pub(crate) fn aspect_ratio(&self) -> f64 {

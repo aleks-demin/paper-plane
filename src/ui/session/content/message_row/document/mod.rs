@@ -43,7 +43,7 @@ mod imp {
         #[template_child]
         pub(super) click: TemplateChild<gtk::GestureClick>,
         #[template_child]
-        pub(super) file_thumbnail_picture: TemplateChild<gtk::Picture>,
+        pub(super) file_thumbnail_picture: TemplateChild<ui::BlurredPicture>,
         #[template_child]
         pub(super) status_indicator: TemplateChild<ui::MessageDocumentStatusIndicator>,
         #[template_child]
@@ -187,7 +187,7 @@ impl MessageDocument {
                 if let Ok(file) = session.download_file(file_id).await {
                     obj.imp()
                         .file_thumbnail_picture
-                        .set_filename(Some(&file.local.path));
+                        .set_filename(Some(file.local.path.as_str()));
                 }
             }
         ));
@@ -278,7 +278,7 @@ impl MessageDocument {
             }
             FileStatus::Downloaded => {
                 // Open file
-                if imp.file_thumbnail_picture.file().is_some() {
+                if imp.file_thumbnail_picture.paintable().is_some() {
                     imp.status_indicator.set_visible(false);
                 }
 
@@ -325,7 +325,7 @@ impl MessageDocument {
                 imp.file_box.add_css_class("with-thumbnail");
                 if thumbnail.file.local.is_downloading_completed {
                     imp.file_thumbnail_picture
-                        .set_filename(Some(&thumbnail.file.local.path));
+                        .set_filename(Some(thumbnail.file.local.path.as_str()));
                 } else {
                     if let Some(minithumbnail) = data.document.minithumbnail {
                         let minithumbnail = gdk::Texture::from_bytes(&glib::Bytes::from_owned(
@@ -334,6 +334,7 @@ impl MessageDocument {
                         .unwrap();
                         imp.file_thumbnail_picture
                             .set_paintable(Some(&minithumbnail));
+                        imp.file_thumbnail_picture.set_blurred(true);
                     }
 
                     // The thumbnail is downloaded when the widget is shown, so
@@ -346,7 +347,8 @@ impl MessageDocument {
                 imp.status_indicator.set_masked(true);
                 imp.file_thumbnail_picture.set_visible(false);
                 imp.file_thumbnail_picture
-                    .set_paintable(gdk::Paintable::NONE);
+                    .set_paintable(None::<&gdk::Paintable>);
+                imp.file_thumbnail_picture.set_blurred(false);
             }
         }
     }

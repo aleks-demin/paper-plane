@@ -158,6 +158,7 @@ impl MessagePhoto {
                 };
                 MediaViewer::present(&tile, &chat, vec![ViewerEntry { item, message_id }], 0);
             });
+            photo_tile.set_fit_mode(true);
             photo_tile.set_photo(&session, &data.photo);
             photo_tile.set_has_spoiler(data.has_spoiler);
         }

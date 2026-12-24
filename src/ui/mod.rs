@@ -14,6 +14,7 @@ pub(crate) use self::components::Avatar;
 pub(crate) use self::components::AvatarMapMarker;
 pub(crate) use self::components::AvatarWithSelection;
 pub(crate) use self::components::BlurOverlay;
+pub(crate) use self::components::BlurredPicture;
 pub(crate) use self::components::CircularProgressBar;
 pub(crate) use self::components::IconMapMarker;
 pub(crate) use self::components::Map;
@@ -98,6 +99,7 @@ pub(crate) fn init() {
     AvatarMapMarker::static_type();
     AvatarWithSelection::static_type();
     BlurOverlay::static_type();
+    BlurredPicture::static_type();
     ChatActionBar::static_type();
     ChatHistory::static_type();
     ChatHistoryRow::static_type();

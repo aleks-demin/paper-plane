@@ -19,7 +19,7 @@ use crate::ui::ViewerItem;
 use crate::utils;
 
 /// The duration of the crossfade animation, in ms.
-const CROSSFADE_DURATION: u32 = 180;
+const CROSSFADE_DURATION: u32 = 500;
 
 mod imp {
     use super::*;
@@ -31,6 +31,9 @@ mod imp {
         /// tile, used by the album grid to compute the tile size.
         #[property(get, default = 1.0)]
         pub(super) aspect_ratio: Cell<f64>,
+        /// Whether the photo is shown fully over a blurred backdrop instead
+        /// of being cropped to fill the tile.
+        pub(super) fit_mode: Cell<bool>,
         pub(super) overlay: gtk::Overlay,
         pub(super) spoiler_overlay: OnceCell<BlurOverlay>,
         pub(super) picture: super::super::MediaPicture,
@@ -190,6 +193,32 @@ impl Default for MediaPhotoTile {
 
 /// A tile of a media album (or a single media message) showing a photo.
 impl MediaPhotoTile {
+    /// Sets whether the photo is shown fully over a blurred backdrop instead
+    /// of being cropped to fill the tile.
+    ///
+    /// This is used for single photos, whose tile can be wider than the photo
+    /// because of a caption. Album tiles keep the default cropping behavior.
+    pub(crate) fn set_fit_mode(&self, fit_mode: bool) {
+        self.imp().fit_mode.set(fit_mode);
+        self.update_fit_mode();
+    }
+
+    /// Applies the fit mode to the picture and its preview backdrop.
+    fn update_fit_mode(&self) {
+        let imp = self.imp();
+
+        if !imp.fit_mode.get() {
+            imp.picture.set_content_fit(gtk::ContentFit::Cover);
+            imp.picture.set_backdrop(None::<&gdk::Paintable>);
+            return;
+        }
+
+        imp.picture.set_content_fit(gtk::ContentFit::Contain);
+        let preview = imp.thumbnail.preview_texture();
+        imp.picture.set_backdrop(preview.as_ref());
+        imp.thumbnail.set_visible(false);
+    }
+
     /// Sets whether the media of this tile must be hidden under a spoiler
     /// overlay.
     pub(crate) fn set_has_spoiler(&self, has_spoiler: bool) {
@@ -252,6 +281,7 @@ impl MediaPhotoTile {
 
         imp.thumbnail.set_preview(photo.minithumbnail.as_ref());
         imp.thumbnail.set_thumbnail(None);
+        self.update_fit_mode();
 
         imp.loader
             .bind(session, MediaType::Photo, &photo_size.photo);
@@ -339,8 +369,9 @@ impl MediaPhotoTile {
             animation.pause();
         }
         imp.thumbnail.set_opacity(1.0);
-        imp.thumbnail.set_visible(true);
+        imp.thumbnail.set_visible(!imp.fit_mode.get());
         imp.picture.set_paintable(gdk::Paintable::NONE);
+        imp.picture.set_backdrop(None::<&gdk::Paintable>);
     }
 
     /// Decodes the full-resolution image located at `path` on a worker thread
@@ -369,8 +400,15 @@ impl MediaPhotoTile {
 
                 match result {
                     Ok(texture) => {
-                        obj.imp().picture.set_paintable(Some(&texture));
-                        obj.fade_out_thumbnail();
+                        let imp = obj.imp();
+                        imp.picture.set_paintable(Some(&texture));
+
+                        if imp.fit_mode.get() {
+                            imp.picture.set_backdrop(Some(&texture));
+                            imp.thumbnail.set_visible(false);
+                        } else {
+                            obj.fade_out_thumbnail();
+                        }
                     }
                     Err(e) => {
                         log::warn!("Error decoding an image: {e:?}");
