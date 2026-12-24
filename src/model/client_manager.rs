@@ -64,6 +64,30 @@ mod imp {
             obj.start_tdlib_thread();
 
             // ####################################################################################
+            // # Track network changes and inform TDLib about them.                               #
+            // ####################################################################################
+            gio::NetworkMonitor::default().connect_network_changed(clone!(
+                #[weak]
+                obj,
+                move |_, network_available| {
+                    log::debug!("Network availability changed to {network_available}");
+
+                    let clients = obj
+                        .imp()
+                        .0
+                        .borrow()
+                        .values()
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    for client in clients {
+                        utils::spawn(async move {
+                            client.set_network_available(network_available).await;
+                        });
+                    }
+                }
+            ));
+
+            // ####################################################################################
             // # Load the sessions from the data directory.                                       #
             // ####################################################################################
             match analyze_data_dir() {

@@ -6,6 +6,7 @@ use std::fs;
 
 use glib::clone;
 use glib::Properties;
+use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -121,6 +122,9 @@ impl Client {
             log::warn!("Error setting the tdlib log level: {:?}", e);
         }
 
+        let network_available = gio::NetworkMonitor::default().is_network_available();
+        self.set_network_available(network_available).await;
+
         if let Err(e) = tdlib::functions::set_option(
             "notification_group_count_max".to_string(),
             Some(tdlib::enums::OptionValue::Integer(
@@ -202,6 +206,27 @@ impl Client {
         }
         self.imp().state.replace(Some(state));
         self.notify_state();
+    }
+
+    /// Notifies TDLib whether a network is currently available.
+    ///
+    /// This must be called on every network change, even when availability stays the same,
+    /// because it forces TDLib to reopen its connections and reconnect immediately.
+    pub(crate) async fn set_network_available(&self, network_available: bool) {
+        let network_type = if network_available {
+            tdlib::enums::NetworkType::Other
+        } else {
+            tdlib::enums::NetworkType::None
+        };
+
+        if let Err(e) = tdlib::functions::set_network_type(Some(network_type), self.id()).await {
+            log::error!(
+                "Could not set network availability of client '{}' to '{}': {}",
+                self.id(),
+                network_available,
+                e.message
+            );
+        }
     }
 
     pub(crate) async fn set_online(&self, online: bool) {
