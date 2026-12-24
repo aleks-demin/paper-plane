@@ -18,6 +18,18 @@ use crate::ui::ViewerItem;
 
 const ANIMATION_INDICATOR_LABEL: &str = "GIF";
 
+/// The details of the video or animation shown by a tile.
+struct MediaDetails<'a> {
+    file: &'a tdlib::types::File,
+    aspect_ratio: f64,
+    duration_secs: i64,
+    is_animation: bool,
+    file_name: &'a str,
+    mime_type: &'a str,
+    minithumbnail: Option<&'a tdlib::types::Minithumbnail>,
+    thumbnail: Option<&'a tdlib::types::Thumbnail>,
+}
+
 mod imp {
     use super::*;
 
@@ -37,6 +49,10 @@ mod imp {
         pub(super) loader: super::super::MediaLoader,
         /// Whether the current media is an animation (GIF).
         pub(super) is_animation: Cell<bool>,
+        /// The original file name of the current media.
+        pub(super) file_name: RefCell<String>,
+        /// The MIME type of the current media.
+        pub(super) mime_type: RefCell<String>,
         /// The duration of the video in seconds. Always zero for animations.
         pub(super) video_duration_secs: Cell<i64>,
         /// The most recent state of the media file of this tile, as
@@ -242,12 +258,16 @@ impl MediaVideoTile {
     ) {
         self.update_media(
             session,
-            &video.video,
-            video.width as f64 / video.height as f64,
-            video.duration as i64,
-            false,
-            video.minithumbnail.as_ref(),
-            video.thumbnail.as_ref(),
+            MediaDetails {
+                file: &video.video,
+                aspect_ratio: video.width as f64 / video.height as f64,
+                duration_secs: video.duration as i64,
+                is_animation: false,
+                file_name: &video.file_name,
+                mime_type: &video.mime_type,
+                minithumbnail: video.minithumbnail.as_ref(),
+                thumbnail: video.thumbnail.as_ref(),
+            },
         );
     }
 
@@ -259,25 +279,31 @@ impl MediaVideoTile {
     ) {
         self.update_media(
             session,
-            &animation.animation,
-            animation.width as f64 / animation.height as f64,
-            0,
-            true,
-            animation.minithumbnail.as_ref(),
-            animation.thumbnail.as_ref(),
+            MediaDetails {
+                file: &animation.animation,
+                aspect_ratio: animation.width as f64 / animation.height as f64,
+                duration_secs: 0,
+                is_animation: true,
+                file_name: &animation.file_name,
+                mime_type: &animation.mime_type,
+                minithumbnail: animation.minithumbnail.as_ref(),
+                thumbnail: animation.thumbnail.as_ref(),
+            },
         );
     }
 
-    fn update_media(
-        &self,
-        session: &model::ClientStateSession,
-        file: &tdlib::types::File,
-        aspect_ratio: f64,
-        duration_secs: i64,
-        is_animation: bool,
-        minithumbnail: Option<&tdlib::types::Minithumbnail>,
-        thumbnail: Option<&tdlib::types::Thumbnail>,
-    ) {
+    fn update_media(&self, session: &model::ClientStateSession, details: MediaDetails<'_>) {
+        let MediaDetails {
+            file,
+            aspect_ratio,
+            duration_secs,
+            is_animation,
+            file_name,
+            mime_type,
+            minithumbnail,
+            thumbnail,
+        } = details;
+
         let imp = self.imp();
 
         // This widget may be reused for other media, in which case the
@@ -285,6 +311,8 @@ impl MediaVideoTile {
         self.reset_media_state();
 
         imp.is_animation.set(is_animation);
+        imp.file_name.replace(file_name.to_string());
+        imp.mime_type.replace(mime_type.to_string());
         imp.video_duration_secs.set(duration_secs);
         *imp.file.borrow_mut() = Some(file.clone());
         // The loader still refers to the previous media here, so the
@@ -786,6 +814,8 @@ impl MediaVideoTile {
             file: imp.loader.file()?,
             placeholder: imp.thumbnail.preview_texture(),
             is_animation: imp.is_animation.get(),
+            file_name: imp.file_name.borrow().clone(),
+            mime_type: imp.mime_type.borrow().clone(),
         })
     }
 

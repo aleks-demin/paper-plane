@@ -15,6 +15,7 @@
         "--share=network",
         "--share=ipc",
         "--device=dri",
+        "--filesystem=xdg-download",
         "--env=G_MESSAGES_DEBUG=none",
         "--env=RUST_BACKTRACE=1"
     ],

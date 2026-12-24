@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::iter;
+use std::path::Path;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -59,6 +60,10 @@ pub(crate) enum ViewerItem {
         placeholder: Option<gdk::Texture>,
         /// Whether the item is an animation, which loops and stays muted.
         is_animation: bool,
+        /// The original file name, if known from the message.
+        file_name: String,
+        /// The MIME type of the original file, if known from the message.
+        mime_type: String,
     },
 }
 
@@ -105,6 +110,8 @@ impl ViewerItem {
                     .as_ref()
                     .and_then(utils::texture_from_minithumbnail),
                 is_animation: false,
+                file_name: data.video.file_name.clone(),
+                mime_type: data.video.mime_type.clone(),
             }),
             tdlib::enums::MessageContent::MessageAnimation(data) => Some(Self::Video {
                 file: data.animation.animation.clone(),
@@ -114,6 +121,8 @@ impl ViewerItem {
                     .as_ref()
                     .and_then(utils::texture_from_minithumbnail),
                 is_animation: true,
+                file_name: data.animation.file_name.clone(),
+                mime_type: data.animation.mime_type.clone(),
             }),
             _ => None,
         }
@@ -134,6 +143,87 @@ impl ViewerItem {
             }
         }
     }
+
+    /// The file name to suggest when saving this item.
+    pub(crate) fn suggested_file_name(&self, local_path: Option<&str>) -> String {
+        let timestamp = current_timestamp();
+        let path_extension = local_path.and_then(extension_from_path);
+
+        match self {
+            Self::Photo { .. } => {
+                let extension = path_extension.unwrap_or_else(|| "jpg".to_string());
+                format!("photo_{timestamp}.{extension}")
+            }
+            Self::Video {
+                is_animation,
+                file_name,
+                mime_type,
+                ..
+            } => {
+                let fallback_extension = extension_from_mime_type(mime_type)
+                    .or(path_extension)
+                    .unwrap_or_else(|| "mp4".to_string());
+
+                if let Some(name) = sanitized_file_name(file_name) {
+                    if Path::new(&name).extension().is_some() {
+                        return name;
+                    }
+                    return format!("{name}.{fallback_extension}");
+                }
+
+                let prefix = if *is_animation { "animation" } else { "video" };
+                format!("{prefix}_{timestamp}.{fallback_extension}")
+            }
+        }
+    }
+}
+
+/// The current local date and time formatted for file names.
+fn current_timestamp() -> String {
+    glib::DateTime::now_local()
+        .ok()
+        .and_then(|date_time| date_time.format("%Y-%m-%d %H.%M.%S").ok())
+        .map(|timestamp| timestamp.to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Returns the given file name if it is a valid non-empty base name.
+fn sanitized_file_name(name: &str) -> Option<String> {
+    let name = Path::new(name.trim()).file_name()?.to_str()?.trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// The lowercase extension of the given path, if any.
+fn extension_from_path(path: &str) -> Option<String> {
+    Path::new(path)
+        .extension()?
+        .to_str()
+        .filter(|extension| !extension.is_empty())
+        .map(str::to_lowercase)
+}
+
+/// The file extension corresponding to the given MIME type, if known.
+fn extension_from_mime_type(mime_type: &str) -> Option<String> {
+    let (_, subtype) = mime_type.split_once('/')?;
+    let subtype = subtype.trim();
+
+    if subtype.is_empty()
+        || !subtype
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return None;
+    }
+
+    let extension = match subtype {
+        "jpeg" => "jpg",
+        "svg+xml" => "svg",
+        other => other,
+    };
+    Some(extension.to_lowercase())
 }
 
 /// Builds the viewer item of the given message for the media stream.
@@ -214,6 +304,10 @@ mod imp {
         #[template_child]
         pub(super) header_bar: TemplateChild<adw::HeaderBar>,
         #[template_child]
+        pub(super) bottom_bar: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) download_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub(super) revealer: TemplateChild<ScaleRevealer>,
         #[template_child]
         pub(super) carousel: TemplateChild<adw::Carousel>,
@@ -285,6 +379,9 @@ mod imp {
             klass.install_action("media-viewer.close", None, |viewer, _, _| {
                 viewer.close();
             });
+            klass.install_action("media-viewer.save-as", None, |viewer, _, _| {
+                viewer.save_active_as();
+            });
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -299,6 +396,7 @@ mod imp {
             let obj = self.obj();
 
             let imp = obj.imp();
+            imp.bottom_bar.set_opacity(0.0);
 
             let shortcut_controller = gtk::ShortcutController::new();
             shortcut_controller.set_scope(gtk::ShortcutScope::Local);
@@ -328,6 +426,25 @@ mod imp {
                 ));
             }
             obj.add_controller(shortcut_controller);
+
+            let header_click = gtk::GestureClick::new();
+            header_click.set_button(1);
+            header_click.connect_released(clone!(
+                #[weak]
+                obj,
+                move |_, _, _, _| {
+                    obj.close();
+                }
+            ));
+            imp.header_bar.add_controller(header_click);
+
+            imp.download_button.connect_clicked(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.save_active_to_downloads();
+                }
+            ));
 
             imp.previous_button.connect_clicked(clone!(
                 #[weak]
@@ -404,7 +521,9 @@ mod imp {
                     #[weak]
                     obj,
                     move |value| {
-                        obj.imp().header_bar.set_opacity(value);
+                        let imp = obj.imp();
+                        imp.header_bar.set_opacity(value);
+                        imp.bottom_bar.set_opacity(value);
 
                         obj.queue_draw();
                     }
@@ -540,6 +659,20 @@ impl MediaViewer {
         animation.set_value_from(animation.value());
         animation.set_value_to(1.0);
         animation.play();
+    }
+
+    /// Saves the media of the active page to the Downloads directory.
+    fn save_active_to_downloads(&self) {
+        if let Some(page) = self.imp().active_page.upgrade() {
+            page.save_to_downloads();
+        }
+    }
+
+    /// Asks where to save the media of the active page.
+    fn save_active_as(&self) {
+        if let Some(page) = self.imp().active_page.upgrade() {
+            page.save_as();
+        }
     }
 
     /// Closes the viewer, transitioning back to its source widget.

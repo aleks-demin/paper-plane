@@ -1,6 +1,9 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::path::Path;
+use std::path::PathBuf;
 
+use gettextrs::gettext;
 use glib::clone;
 use gtk::gdk;
 use gtk::gio;
@@ -9,18 +12,27 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use super::super::playback_manager;
+use super::media_viewer::MediaViewer;
 use super::media_viewer::ViewerItem;
 use super::message_row::FileStatus;
-use super::message_row::MediaDownloadButton;
 use super::message_row::MediaLoader;
 use crate::model;
 use crate::model::MediaType;
 use crate::utils;
 
+/// The destination of a save operation of a media viewer page.
+#[derive(Clone)]
+enum SaveDestination {
+    /// The user's Downloads directory, with a unique file name.
+    Downloads,
+    /// The file chosen by the user in the save dialog.
+    File(gio::File),
+}
+
 mod imp {
     use super::*;
 
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     pub(crate) struct MediaViewerPage {
         pub(super) overlay: gtk::Overlay,
         pub(super) picture: gtk::Picture,
@@ -28,7 +40,6 @@ mod imp {
         /// graphics offload enabled and its own built-in media controls.
         /// Only shown while a stream is bound to it.
         pub(super) video: gtk::Video,
-        pub(super) download_button: MediaDownloadButton,
         pub(super) click: gtk::GestureClick,
         pub(super) loader: MediaLoader,
         /// The item shown by this page.
@@ -49,6 +60,10 @@ mod imp {
         /// results of asynchronous operations that became out-of-date.
         pub(super) generation: Cell<u64>,
         pub(super) loader_handler_id: RefCell<Option<glib::SignalHandlerId>>,
+        /// A save requested while the media is still being downloaded.
+        pub(super) pending_save: RefCell<Option<SaveDestination>>,
+        /// Whether a save copy is currently being performed.
+        pub(super) is_saving: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -80,11 +95,6 @@ mod imp {
             self.video.set_visible(false);
             self.overlay.add_overlay(&self.video);
 
-            self.download_button.set_halign(gtk::Align::Center);
-            self.download_button.set_valign(gtk::Align::Center);
-            self.download_button.set_visible(false);
-            self.overlay.add_overlay(&self.download_button);
-
             self.click.set_button(1);
             self.overlay.add_controller(self.click.clone());
 
@@ -103,7 +113,7 @@ mod imp {
                 #[weak]
                 obj,
                 move |_, _, _, _| {
-                    obj.handle_click();
+                    obj.handle_page_click();
                 }
             ));
         }
@@ -154,6 +164,8 @@ impl MediaViewerPage {
         imp.displayed.set(false);
         imp.photo_decoded.set(false);
         imp.is_stream_bound.set(false);
+        imp.is_saving.set(false);
+        imp.pending_save.borrow_mut().take();
 
         *imp.playback.borrow_mut() = playback.cloned();
 
@@ -322,25 +334,20 @@ impl MediaViewerPage {
 
         match imp.loader.status() {
             FileStatus::Downloaded => {
-                imp.download_button.set_visible(false);
-
                 match &*imp.item.borrow() {
                     Some(ViewerItem::Photo { .. }) => self.maybe_decode_photo(),
                     Some(ViewerItem::Video { .. }) if imp.displayed.get() => self.start_playback(),
                     Some(ViewerItem::Video { .. }) => {}
                     None => {}
                 }
+
+                if let Some(destination) = imp.pending_save.borrow_mut().take() {
+                    self.copy_media_to(destination);
+                }
             }
-            FileStatus::Downloading(progress) => {
-                imp.download_button.set_visible(true);
-                imp.download_button
-                    .set_status(FileStatus::Downloading(progress));
-            }
-            FileStatus::CanBeDownloaded => {
-                imp.download_button.set_visible(true);
-                imp.download_button.set_status(FileStatus::CanBeDownloaded);
-            }
-            FileStatus::Uploading(_) => {}
+            FileStatus::Downloading(_)
+            | FileStatus::CanBeDownloaded
+            | FileStatus::Uploading(_) => {}
         }
     }
 
@@ -398,15 +405,213 @@ impl MediaViewerPage {
         ));
     }
 
-    /// Clicking the page downloads its media, or cancels an ongoing manual
-    /// download.
-    fn handle_click(&self) {
+    /// Clicking the page closes the viewer.
+    fn handle_page_click(&self) {
+        let Some(viewer) = self
+            .ancestor(MediaViewer::static_type())
+            .and_downcast::<MediaViewer>()
+        else {
+            return;
+        };
+
+        viewer.close();
+    }
+
+    /// Saves the media of this page to the user's Downloads directory.
+    pub(crate) fn save_to_downloads(&self) {
+        self.save_to_destination(SaveDestination::Downloads);
+    }
+
+    /// Asks the user where to save the media of this page and saves it there.
+    pub(crate) fn save_as(&self) {
         let imp = self.imp();
 
+        if imp.item.borrow().is_none() {
+            return;
+        }
+
+        let generation = imp.generation.get();
+        let local_path = self.media_path();
+        let file_name = self.suggested_file_name(local_path.as_deref());
+        let parent = self.root().and_downcast::<gtk::Window>();
+
+        let dialog = gtk::FileDialog::new();
+        let title = gettext("Save Media");
+        dialog.set_title(&title);
+        dialog.set_initial_name(Some(file_name.as_str()));
+
+        utils::spawn(clone!(
+            #[weak(rename_to = page)]
+            self,
+            async move {
+                let Ok(destination) = dialog.save_future(parent.as_ref()).await else {
+                    return;
+                };
+
+                if page.imp().generation.get() != generation {
+                    return;
+                }
+
+                page.save_to_destination(SaveDestination::File(destination));
+            }
+        ));
+    }
+
+    /// Saves the media of this page to the given destination, downloading
+    /// it first if needed.
+    fn save_to_destination(&self, destination: SaveDestination) {
+        let imp = self.imp();
+
+        if imp.item.borrow().is_none()
+            || imp.pending_save.borrow().is_some()
+            || imp.is_saving.get()
+        {
+            return;
+        }
+
         match imp.loader.status() {
-            FileStatus::CanBeDownloaded => imp.loader.request_download(),
-            FileStatus::Downloading(_) if !imp.loader.is_auto() => imp.loader.cancel_download(),
-            _ => {}
+            FileStatus::Downloaded => self.copy_media_to(destination),
+            FileStatus::CanBeDownloaded => {
+                utils::show_toast(self, gettext("Downloading media…"));
+                *imp.pending_save.borrow_mut() = Some(destination);
+                imp.loader.request_download();
+            }
+            FileStatus::Downloading(_) => {
+                utils::show_toast(self, gettext("Downloading media…"));
+                *imp.pending_save.borrow_mut() = Some(destination);
+            }
+            FileStatus::Uploading(_) => {
+                utils::show_toast(self, gettext("Failed to save media"));
+            }
         }
     }
+
+    /// Copies the downloaded media of this page to the given destination.
+    fn copy_media_to(&self, destination: SaveDestination) {
+        let Some(path) = self.media_path() else {
+            utils::show_toast(self, gettext("Failed to save media"));
+            return;
+        };
+
+        let file_name = self.suggested_file_name(Some(path.as_str()));
+        let source_path = path.to_string();
+        let generation = self.imp().generation.get();
+        self.imp().is_saving.set(true);
+
+        utils::spawn(clone!(
+            #[weak(rename_to = page)]
+            self,
+            async move {
+                let is_downloads = matches!(&destination, SaveDestination::Downloads);
+
+                let result: Result<(), String> = match destination {
+                    SaveDestination::Downloads => {
+                        let downloads_dir = downloads_dir();
+                        let dest_path = gio::spawn_blocking(move || {
+                            std::fs::create_dir_all(&downloads_dir)?;
+                            Ok::<_, std::io::Error>(unique_file_path(&downloads_dir, &file_name))
+                        })
+                        .await
+                        .unwrap();
+
+                        match dest_path {
+                            Ok(dest_path) => {
+                                let source = gio::File::for_path(&source_path);
+                                let destination = gio::File::for_path(&dest_path);
+                                copy_file(source, destination, gio::FileCopyFlags::NONE)
+                                    .await
+                                    .map_err(|error| error.to_string())
+                            }
+                            Err(error) => Err(error.to_string()),
+                        }
+                    }
+                    SaveDestination::File(destination) => {
+                        let source = gio::File::for_path(&source_path);
+                        copy_file(source, destination, gio::FileCopyFlags::OVERWRITE)
+                            .await
+                            .map_err(|error| error.to_string())
+                    }
+                };
+
+                if page.imp().generation.get() == generation {
+                    page.imp().is_saving.set(false);
+                }
+
+                if page.root().is_none() || page.imp().generation.get() != generation {
+                    if let Err(error) = result {
+                        log::warn!("Failed to save media: {error}");
+                    }
+                    return;
+                }
+
+                match result {
+                    Ok(()) => {
+                        let title = if is_downloads {
+                            gettext("Saved to Downloads")
+                        } else {
+                            gettext("Saved")
+                        };
+                        utils::show_toast(&page, title);
+                    }
+                    Err(error) => {
+                        log::warn!("Failed to save media: {error}");
+                        utils::show_toast(&page, gettext("Failed to save media"));
+                    }
+                }
+            }
+        ));
+    }
+
+    /// The file name to suggest when saving the media of this page.
+    fn suggested_file_name(&self, local_path: Option<&str>) -> String {
+        self.imp()
+            .item
+            .borrow()
+            .as_ref()
+            .map(|item| item.suggested_file_name(local_path))
+            .unwrap_or_else(|| "media".to_string())
+    }
+}
+
+/// Returns the user's Downloads directory.
+fn downloads_dir() -> PathBuf {
+    glib::user_special_dir(glib::UserDirectory::Downloads)
+        .unwrap_or_else(|| glib::home_dir().join("Downloads"))
+}
+
+/// Returns a path in `dir` for a file named `file_name`, adding a numeric
+/// suffix if a file with that name already exists.
+fn unique_file_path(dir: &Path, file_name: &str) -> PathBuf {
+    let path = Path::new(file_name);
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or(file_name);
+    let extension = path.extension().and_then(|extension| extension.to_str());
+
+    let mut counter = 0;
+    loop {
+        let name = if counter == 0 {
+            file_name.to_string()
+        } else {
+            match extension {
+                Some(extension) => format!("{stem} ({counter}).{extension}"),
+                None => format!("{stem} ({counter})"),
+            }
+        };
+        let candidate = dir.join(name);
+
+        if !candidate.exists() {
+            return candidate;
+        }
+
+        counter += 1;
+    }
+}
+
+/// Copies a file with the given flags.
+async fn copy_file(
+    source: gio::File,
+    destination: gio::File,
+    flags: gio::FileCopyFlags,
+) -> Result<(), glib::Error> {
+    let (future, _progress) = source.copy_future(&destination, flags, glib::Priority::DEFAULT);
+    future.await
 }
