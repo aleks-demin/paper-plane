@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use glib::clone;
+use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
 
@@ -279,7 +280,7 @@ impl Sticker {
                 animation.upcast()
             }
             tdlib::enums::StickerFormat::Webp => {
-                let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                let result = gio::spawn_blocking(move || gdk::Texture::from_filename(&path))
                     .await
                     .unwrap();
 
@@ -330,7 +331,7 @@ impl Sticker {
                     }
                 };
 
-                let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                let result = gio::spawn_blocking(move || gdk::Texture::from_filename(&path))
                     .await
                     .unwrap();
 

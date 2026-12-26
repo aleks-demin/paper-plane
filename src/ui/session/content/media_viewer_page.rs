@@ -516,7 +516,7 @@ impl MediaViewerPage {
             #[weak(rename_to = obj)]
             self,
             async move {
-                let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                let result = gio::spawn_blocking(move || gdk::Texture::from_filename(&path))
                     .await
                     .unwrap();
 
@@ -527,7 +527,6 @@ impl MediaViewerPage {
                 match result {
                     Ok(texture) => {
                         let imp = obj.imp();
-                        let texture: gdk::Texture = texture.into();
 
                         *imp.placeholder.borrow_mut() = Some(texture.clone());
 

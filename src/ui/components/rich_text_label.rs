@@ -996,11 +996,11 @@ async fn fetch_custom_emoji(
     };
 
     let path = file.local.path;
-    let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+    let result = gio::spawn_blocking(move || gdk::Texture::from_filename(&path))
         .await
         .ok()?
         .ok()?;
-    Some(result.upcast())
+    Some(result)
 }
 
 fn append_reveal_gradient(

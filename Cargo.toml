@@ -22,7 +22,6 @@ ellipse = "0.2"
 futures = { version = "0.3", default-features = false }
 gettext-rs = { version = "=0.7.0", features = ["gettext-system"] }
 gtk = { version = "0.9", package = "gtk4", features = ["gnome_47", "blueprint"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 indexmap = "2"
 libc = "0.2"
 libvpx-native-sys = "5"

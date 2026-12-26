@@ -44,7 +44,7 @@ mod imp {
         /// on show and used as a higher-quality preview once it is ready.
         pub(super) thumbnail: RefCell<Option<tdlib::types::Thumbnail>>,
         /// The decoded high-resolution thumbnail, if it has been loaded.
-        pub(super) thumbnail_texture: RefCell<Option<gdk::MemoryTexture>>,
+        pub(super) thumbnail_texture: RefCell<Option<gdk::Texture>>,
         /// Whether the preview is shown fully over a blurred backdrop instead
         /// of being cropped to fill the tile.
         pub(super) fit_mode: Cell<bool>,
@@ -187,7 +187,7 @@ impl MediaThumbnail {
         let imp = self.imp();
 
         if let Some(thumbnail) = imp.thumbnail_texture.borrow().as_ref() {
-            return Some(thumbnail.clone().upcast::<gdk::Texture>());
+            return Some(thumbnail.clone());
         }
 
         imp.preview.borrow().clone()
@@ -250,7 +250,7 @@ impl MediaThumbnail {
             #[weak(rename_to = obj)]
             self,
             async move {
-                let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                let result = gio::spawn_blocking(move || gdk::Texture::from_filename(&path))
                     .await
                     .unwrap();
 
@@ -273,7 +273,7 @@ impl MediaThumbnail {
 
     /// Shows the thumbnail as a higher-quality preview if it has been
     /// downloaded and decoded, falling back to the minithumbnail preview.
-    fn show_thumbnail_texture(&self, texture: Option<&gdk::MemoryTexture>) {
+    fn show_thumbnail_texture(&self, texture: Option<&gdk::Texture>) {
         *self.imp().thumbnail_texture.borrow_mut() = texture.cloned();
         self.apply_display_state();
     }
@@ -338,7 +338,7 @@ impl MediaThumbnail {
                         return;
                     };
 
-                    let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                    let result = gio::spawn_blocking(move || gdk::Texture::from_filename(&path))
                         .await
                         .unwrap();
 
