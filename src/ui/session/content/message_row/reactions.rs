@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use gtk::gdk;
@@ -13,6 +14,13 @@ use crate::utils;
 
 const SPACING: i32 = 6;
 
+#[derive(Debug)]
+struct ReactionChip {
+    emoji: String,
+    button: gtk::Button,
+    label: gtk::Label,
+}
+
 mod imp {
     use super::*;
 
@@ -22,6 +30,7 @@ mod imp {
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) reactions_binding: RefCell<Option<gtk::ExpressionWatch>>,
         pub(super) reactions: RefCell<model::BoxedMessageReactions>,
+        pub(super) chips: RefCell<Vec<ReactionChip>>,
     }
 
     #[glib::object_subclass]
@@ -75,7 +84,11 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some(binding) = self.reactions_binding.take() {
+                binding.unwatch();
+            }
             utils::unparent_children(&*self.obj());
+            self.chips.borrow_mut().clear();
         }
     }
 
@@ -235,12 +248,15 @@ impl MessageReactions {
             return;
         }
 
-        for child in self.observe_children().snapshot() {
-            let child = child
-                .downcast_ref::<gtk::Widget>()
-                .expect("Reaction strip child is not a widget");
-            child.unparent();
-        }
+        let imp = self.imp();
+        let mut chips = std::mem::take(&mut *imp.chips.borrow_mut());
+        let old_order: Vec<String> = chips.iter().map(|chip| chip.emoji.clone()).collect();
+        let mut existing: HashMap<String, ReactionChip> = chips
+            .drain(..)
+            .map(|chip| (chip.emoji.clone(), chip))
+            .collect();
+
+        let mut new_chips = Vec::new();
 
         for reaction in &reactions.0 {
             let emoji = match &reaction.r#type {
@@ -250,39 +266,70 @@ impl MessageReactions {
                 tdlib::enums::ReactionType::Paid => continue,
             };
 
-            let label = gtk::Label::builder()
-                .label(format!(
-                    "{} {}",
-                    utils::emoji_string(&emoji),
-                    reaction.total_count
-                ))
-                .build();
+            let chip = existing
+                .remove(&emoji)
+                .unwrap_or_else(|| self.create_reaction_chip(&emoji));
 
-            let button = gtk::Button::builder()
-                .child(&label)
-                .css_classes(if reaction.is_chosen {
-                    vec!["reaction-chip", "chosen"]
+            let label = format!("{} {}", utils::emoji_string(&emoji), reaction.total_count);
+            if chip.label.label() != label {
+                chip.label.set_label(&label);
+            }
+
+            if chip.button.has_css_class("chosen") != reaction.is_chosen {
+                if reaction.is_chosen {
+                    chip.button.add_css_class("chosen");
                 } else {
-                    vec!["reaction-chip"]
-                })
-                .build();
-
-            button.connect_clicked(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                move |_| {
-                    if let Some(message) = obj.imp().message.upgrade() {
-                        message.toggle_reaction(&emoji);
-                    }
+                    chip.button.remove_css_class("chosen");
                 }
-            ));
+            }
 
-            button.set_parent(self);
+            new_chips.push(chip);
         }
 
-        self.set_visible(!reactions.0.is_empty());
+        // Unparent the chips that are no longer present.
+        for (_, chip) in existing {
+            chip.button.unparent();
+        }
 
-        self.imp().reactions.replace(reactions);
+        let new_order: Vec<String> = new_chips.iter().map(|chip| chip.emoji.clone()).collect();
+        if old_order != new_order {
+            // Reorder the existing chips and add the newly created ones.
+            for chip in &new_chips {
+                chip.button.insert_before(self, gtk::Widget::NONE);
+            }
+        }
+
+        let is_empty = new_chips.is_empty();
+        *imp.chips.borrow_mut() = new_chips;
+
+        self.set_visible(!is_empty);
+
+        imp.reactions.replace(reactions);
         self.notify("reactions");
+    }
+
+    fn create_reaction_chip(&self, emoji: &str) -> ReactionChip {
+        let label = gtk::Label::new(None);
+        let button = gtk::Button::builder()
+            .child(&label)
+            .css_classes(vec!["reaction-chip"])
+            .build();
+
+        let emoji_owned = emoji.to_string();
+        button.connect_clicked(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                if let Some(message) = obj.imp().message.upgrade() {
+                    message.toggle_reaction(&emoji_owned);
+                }
+            }
+        ));
+
+        ReactionChip {
+            emoji: emoji.to_string(),
+            button,
+            label,
+        }
     }
 }

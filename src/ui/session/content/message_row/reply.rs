@@ -3,9 +3,6 @@ use std::cell::RefCell;
 
 use gettextrs::gettext;
 use glib::clone;
-use glib::ParamSpec;
-use glib::Properties;
-use glib::Value;
 use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
@@ -20,12 +17,12 @@ use crate::utils;
 mod imp {
     use super::*;
 
-    #[derive(Debug, Default, Properties, CompositeTemplate)]
-    #[properties(wrapper_type = super::MessageReply)]
+    #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/reply.ui")]
     pub(crate) struct MessageReply {
         pub(super) sender_color_class: RefCell<Option<String>>,
         pub(super) bindings: RefCell<Vec<gtk::ExpressionWatch>>,
+        pub(super) message: glib::WeakRef<model::Message>,
         pub(super) reply_to_message_id: Cell<i64>,
         pub(super) reply_to_chat_id: Cell<i64>,
         /// Whether the replied message is being fetched.
@@ -33,9 +30,9 @@ mod imp {
         /// Whether the replied message has been fetched (or is known to not
         /// exist anymore).
         pub(super) is_resolved: Cell<bool>,
-
-        #[property(get, set, construct_only)]
-        pub(super) message: glib::WeakRef<model::Message>,
+        /// Incremented every time the displayed message is reset, so that
+        /// results of out-of-date fetches can be discarded.
+        pub(super) generation: Cell<u64>,
 
         #[template_child]
         pub(super) separator: TemplateChild<gtk::Separator>,
@@ -63,18 +60,6 @@ mod imp {
     }
 
     impl ObjectImpl for MessageReply {
-        fn properties() -> &'static [ParamSpec] {
-            Self::derived_properties()
-        }
-
-        fn set_property(&self, id: usize, value: &Value, pspec: &ParamSpec) {
-            self.derived_set_property(id, value, pspec)
-        }
-
-        fn property(&self, id: usize, pspec: &ParamSpec) -> Value {
-            self.derived_property(id, pspec)
-        }
-
         fn constructed(&self) {
             self.parent_constructed();
 
@@ -105,6 +90,13 @@ mod imp {
         }
 
         fn dispose(&self) {
+            self.generation.set(self.generation.get() + 1);
+
+            let mut bindings = self.bindings.borrow_mut();
+            while let Some(binding) = bindings.pop() {
+                binding.unwatch();
+            }
+
             utils::unparent_children(&*self.obj());
         }
     }
@@ -112,24 +104,7 @@ mod imp {
     impl WidgetImpl for MessageReply {
         fn map(&self) {
             self.parent_map();
-
-            // Fetch the replied message only when the widget is actually shown.
-            // The result is cached by the chat, so the fetch is done at most
-            // once per replied message.
-            if !self.is_loading.get() && !self.is_resolved.get() {
-                self.is_loading.set(true);
-
-                let obj = self.obj();
-
-                utils::spawn(clone!(
-                    #[weak]
-                    obj,
-                    async move {
-                        obj.load_replied_message().await;
-                        obj.imp().is_loading.set(false);
-                    }
-                ));
-            }
+            self.obj().maybe_load_replied_message();
         }
     }
 }
@@ -141,17 +116,106 @@ glib::wrapper! {
 
 impl MessageReply {
     pub(crate) fn new(message: &model::Message) -> Self {
-        glib::Object::builder().property("message", message).build()
+        let obj: Self = glib::Object::builder().build();
+        obj.set_message(message);
+        obj
     }
 
-    async fn load_replied_message(&self) {
+    pub(crate) fn message(&self) -> Option<model::Message> {
+        self.imp().message.upgrade()
+    }
+
+    /// Resets the widget so that it no longer displays a message.
+    ///
+    /// The widget is kept alive so that it can be reused when the row is
+    /// recycled.
+    pub(crate) fn clear(&self) {
+        self.reset();
+        self.imp().message.set(None);
+    }
+
+    pub(crate) fn set_message(&self, message: &model::Message) {
         let imp = self.imp();
 
-        let message = self.message().unwrap();
+        if imp.message.upgrade().as_ref() == Some(message) {
+            return;
+        }
+
+        self.reset();
+        imp.message.set(Some(message));
+
+        if self.is_mapped() {
+            self.maybe_load_replied_message();
+        }
+    }
+
+    /// Resets the state associated with the previously displayed message and
+    /// shows the loading placeholder.
+    fn reset(&self) {
+        let imp = self.imp();
+
+        imp.generation.set(imp.generation.get() + 1);
+        imp.reply_to_message_id.set(0);
+        imp.reply_to_chat_id.set(0);
+        imp.is_loading.set(false);
+        imp.is_resolved.set(false);
+
+        let mut bindings = imp.bindings.borrow_mut();
+        while let Some(binding) = bindings.pop() {
+            binding.unwatch();
+        }
+
+        let mut sender_color_class = imp.sender_color_class.borrow_mut();
+        if let Some(class) = sender_color_class.take() {
+            self.remove_css_class(&class);
+        }
+
+        imp.sender_label.set_label("");
+        imp.sender_label.set_visible(false);
+
+        if let Some(label) = imp.message_label.borrow().as_ref() {
+            label.set_plain_text(Some(&gettext("Loading…")));
+        }
+    }
+
+    fn maybe_load_replied_message(&self) {
+        let imp = self.imp();
+
+        if !self.is_mapped() || imp.is_loading.get() || imp.is_resolved.get() {
+            return;
+        }
+
+        let Some(message) = self.message() else {
+            return;
+        };
+
+        let generation = imp.generation.get();
+        imp.is_loading.set(true);
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                obj.load_replied_message(message, generation).await;
+
+                let imp = obj.imp();
+                if imp.generation.get() == generation {
+                    imp.is_loading.set(false);
+                }
+            }
+        ));
+    }
+
+    async fn load_replied_message(&self, message: model::Message, generation: u64) {
+        let imp = self.imp();
         let is_outgoing = message.is_outgoing();
 
         match message.reply_to().unwrap().0 {
             tdlib::enums::MessageReplyTo::Message(reply_to) => {
+                if imp.generation.get() != generation {
+                    return;
+                }
+
                 imp.reply_to_message_id.set(reply_to.message_id);
                 imp.reply_to_chat_id.set(reply_to.chat_id);
 
@@ -161,10 +225,16 @@ impl MessageReply {
                     .await
                 {
                     Ok(Some(replied_message)) => {
+                        if imp.generation.get() != generation {
+                            return;
+                        }
                         self.update_from_message(&replied_message, is_outgoing);
                         imp.is_resolved.set(true);
                     }
                     Ok(None) => {
+                        if imp.generation.get() != generation {
+                            return;
+                        }
                         if let Some(label) = imp.message_label.borrow().as_ref() {
                             label.set_plain_text(Some(&gettext("Deleted message")));
                         }
@@ -229,8 +299,8 @@ impl MessageReply {
 
         // Remove the previous color css class
         let mut sender_color_class = imp.sender_color_class.borrow_mut();
-        if let Some(class) = sender_color_class.as_ref() {
-            self.remove_css_class(class);
+        if let Some(class) = sender_color_class.take() {
+            self.remove_css_class(&class);
         }
         // Show sender label, if needed
         let show_sender = !matches!(
@@ -264,6 +334,9 @@ impl MessageReply {
                 }
             }
             imp.sender_label.set_visible(true);
+        } else {
+            imp.sender_label.set_label("");
+            imp.sender_label.set_visible(false);
         }
 
         // Set content label expression

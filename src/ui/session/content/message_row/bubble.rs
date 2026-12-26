@@ -33,6 +33,7 @@ mod imp {
     pub(crate) struct MessageBubble {
         pub(super) sender_color_class: RefCell<Option<String>>,
         pub(super) sender_binding: RefCell<Option<gtk::ExpressionWatch>>,
+        pub(super) message_reply: RefCell<Option<ui::MessageReply>>,
         #[template_child]
         pub(super) box_: TemplateChild<gtk::Box>,
         #[template_child]
@@ -187,21 +188,41 @@ impl MessageBubble {
             None
         };
 
-        // Handle MessageReply
+        // Handle MessageReply, reusing the widget when the row is recycled or
+        // its content is updated.
         if matches!(
             message.reply_to(),
             Some(model::BoxedMessageReplyTo(
                 tdlib::enums::MessageReplyTo::Message(_)
             ))
         ) {
-            let reply = ui::MessageReply::new(message);
+            let reply = {
+                let mut message_reply = imp.message_reply.borrow_mut();
+                if let Some(reply) = message_reply.as_ref() {
+                    reply.clone()
+                } else {
+                    let reply = ui::MessageReply::new(message);
+                    *message_reply = Some(reply.clone());
+                    reply
+                }
+            };
+            reply.set_message(message);
 
             // FIXME: Do not show message reply when message is being deleted
-            imp.message_reply_bin.set_child(Some(&reply));
+            reply.set_visible(true);
+            if imp.message_reply_bin.child().is_none() {
+                imp.message_reply_bin.set_child(Some(&reply));
+            }
 
             self.add_css_class("with-reply");
         } else {
-            imp.message_reply_bin.set_child(gtk::Widget::NONE);
+            if imp.message_reply_bin.child().is_some() {
+                if let Some(reply) = imp.message_reply.borrow().as_ref() {
+                    reply.clear();
+                    reply.set_visible(false);
+                    imp.message_reply_bin.set_child(gtk::Widget::NONE);
+                }
+            }
 
             self.remove_css_class("with-reply");
         }
