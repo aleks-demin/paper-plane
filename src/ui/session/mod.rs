@@ -37,7 +37,7 @@ pub(crate) use self::content::MessageBubble;
 pub(crate) use self::content::MessageDocument;
 pub(crate) use self::content::MessageDocumentStatusIndicator;
 pub(crate) use self::content::MessageIndicators;
-pub(crate) use self::content::MessageLabel;
+pub(crate) use self::content::MessageCaption;
 pub(crate) use self::content::MessageLocation;
 pub(crate) use self::content::MessageMediaAlbum;
 pub(crate) use self::content::MessagePhoto;

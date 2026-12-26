@@ -17,6 +17,38 @@ pub(crate) struct SpoilerSpan {
     pub(crate) end: usize,
 }
 
+/// A byte range in the flattened text that corresponds to a block decoration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BlockSpan {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) kind: BlockKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlockKind {
+    Quote { depth: usize, expandable: bool },
+    Code,
+}
+
+/// A byte range in the flattened text that belongs to a custom emoji.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EmojiSpan {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) id: i64,
+}
+
+/// A rich text prepared for rendering by a single `GtkLabel`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FlattenedRichText {
+    pub(crate) markup: String,
+    pub(crate) plain: String,
+    pub(crate) blocks: Vec<BlockSpan>,
+    pub(crate) spoiler_spans: Vec<SpoilerSpan>,
+    pub(crate) emoji_spans: Vec<EmojiSpan>,
+}
+
 /// Text used in non-interactive previews, along with the byte ranges of any
 /// spoilers in it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -608,39 +640,83 @@ fn build_inline(
     result
 }
 
-pub(crate) fn inline_to_markup_with_spoilers(inlines: &[Inline]) -> (String, Vec<SpoilerSpan>) {
+/// Flattens rich text into a single markup string and the metadata needed to
+/// decorate it inside one `GtkLabel`.
+pub(crate) fn flatten(rich_text: &RichText) -> FlattenedRichText {
     let mut writer = MarkupWriter::default();
-    writer.write_inline_markup(inlines);
-    (writer.output, writer.spoiler_spans)
+    writer.write_blocks_markup(&rich_text.blocks, 0);
+    writer
+        .blocks
+        .sort_by(|a, b| a.start.cmp(&b.start).then_with(|| b.end.cmp(&a.end)));
+
+    FlattenedRichText {
+        markup: writer.output,
+        plain: writer.plain,
+        blocks: writer.blocks,
+        spoiler_spans: writer.spoiler_spans,
+        emoji_spans: writer.emoji_spans,
+    }
 }
 
 #[derive(Default)]
 struct MarkupWriter {
     output: String,
-    plain_len: usize,
+    plain: String,
     spoiler_spans: Vec<SpoilerSpan>,
+    blocks: Vec<BlockSpan>,
+    emoji_spans: Vec<EmojiSpan>,
 }
 
 impl MarkupWriter {
     fn push_text(&mut self, text: &str) {
         self.output.push_str(&escape(text));
-        self.plain_len += text.len();
+        self.plain.push_str(text);
     }
 
-    fn write_blocks_markup(&mut self, blocks: &[Block]) {
+    fn push_raw_text(&mut self, text: &str) {
+        self.output.push_str(text);
+        self.plain.push_str(text);
+    }
+
+    fn write_blocks_markup(&mut self, blocks: &[Block], quote_depth: usize) {
         for (index, block) in blocks.iter().enumerate() {
             if index > 0 {
-                self.output.push('\n');
-                self.plain_len += 1;
+                self.push_raw_text("\n");
             }
 
             match block {
                 Block::Paragraph(inlines) => self.write_inline_markup(inlines),
-                Block::Quote { content, .. } => self.write_blocks_markup(content),
+                Block::Quote {
+                    expandable,
+                    content,
+                } => {
+                    let start = self.plain.len();
+                    self.write_blocks_markup(content, quote_depth + 1);
+                    let end = self.plain.len();
+                    if start < end {
+                        self.blocks.push(BlockSpan {
+                            start,
+                            end,
+                            kind: BlockKind::Quote {
+                                depth: quote_depth,
+                                expandable: *expandable,
+                            },
+                        });
+                    }
+                }
                 Block::Code { text, .. } => {
+                    let start = self.plain.len();
                     self.output.push_str("<tt>");
                     self.push_text(text);
                     self.output.push_str("</tt>");
+                    let end = self.plain.len();
+                    if start < end {
+                        self.blocks.push(BlockSpan {
+                            start,
+                            end,
+                            kind: BlockKind::Code,
+                        });
+                    }
                 }
             }
         }
@@ -682,14 +758,25 @@ impl MarkupWriter {
                     self.output.push_str("</tt>");
                 }
                 Inline::Spoiler(children) => {
-                    let start = self.plain_len;
+                    let start = self.plain.len();
                     self.write_inline_markup(children);
-                    let end = self.plain_len;
+                    let end = self.plain.len();
                     if start < end {
                         self.spoiler_spans.push(SpoilerSpan { start, end });
                     }
                 }
-                Inline::CustomEmoji { fallback, .. } => self.push_text(fallback),
+                Inline::CustomEmoji { id, fallback } => {
+                    let start = self.plain.len();
+                    self.push_text(fallback);
+                    let end = self.plain.len();
+                    if start < end {
+                        self.emoji_spans.push(EmojiSpan {
+                            start,
+                            end,
+                            id: *id,
+                        });
+                    }
+                }
             }
         }
     }
@@ -697,7 +784,7 @@ impl MarkupWriter {
 
 fn write_blocks_markup(blocks: &[Block], output: &mut String) {
     let mut writer = MarkupWriter::default();
-    writer.write_blocks_markup(blocks);
+    writer.write_blocks_markup(blocks, 0);
     output.push_str(&writer.output);
 }
 
@@ -714,5 +801,116 @@ fn link_href(action: &LinkAction) -> Option<String> {
         | LinkAction::BankCardNumber(_)
         | LinkAction::MentionName(_)
         | LinkAction::MediaTimestamp(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tdlib::types::TextEntity;
+
+    fn entity(offset: i32, length: i32, r#type: TextEntityType) -> TextEntity {
+        TextEntity { offset, length, r#type }
+    }
+
+    #[test]
+    fn flatten_plain_matches_label_text() {
+        let formatted = FormattedText {
+            text: "Hello quote\ncode\nworld".to_string(),
+            entities: vec![
+                entity(0, 11, TextEntityType::BlockQuote),
+                entity(12, 4, TextEntityType::Pre),
+            ],
+        };
+        let rich = parse(&formatted);
+        let flat = flatten(&rich);
+        assert_eq!(flat.plain, formatted.text);
+        assert_eq!(flat.blocks.len(), 2);
+        assert!(matches!(
+            flat.blocks[0].kind,
+            BlockKind::Quote { depth: 0, .. }
+        ));
+        assert!(matches!(flat.blocks[1].kind, BlockKind::Code));
+        assert!(flat.markup.contains("<tt>code</tt>"));
+    }
+
+    #[test]
+    fn flatten_nested_quote_spans_are_ordered_outer_first() {
+        let formatted = FormattedText {
+            text: "outer\ninner".to_string(),
+            entities: vec![
+                entity(0, 11, TextEntityType::BlockQuote),
+                entity(6, 5, TextEntityType::BlockQuote),
+            ],
+        };
+        let flat = flatten(&parse(&formatted));
+        assert_eq!(flat.blocks.len(), 2);
+        assert_eq!(flat.blocks[0].start, 0);
+        assert_eq!(flat.blocks[0].end, 11);
+        assert!(matches!(
+            flat.blocks[0].kind,
+            BlockKind::Quote { depth: 0, .. }
+        ));
+        assert!(matches!(
+            flat.blocks[1].kind,
+            BlockKind::Quote { depth: 1, .. }
+        ));
+    }
+
+    #[test]
+    fn flatten_records_spoilers_and_custom_emojis() {
+        let formatted = FormattedText {
+            text: "a secret emoji b".to_string(),
+            entities: vec![
+                entity(2, 6, TextEntityType::Spoiler),
+                entity(
+                    9,
+                    5,
+                    TextEntityType::CustomEmoji(tdlib::types::TextEntityTypeCustomEmoji {
+                        custom_emoji_id: 42,
+                    }),
+                ),
+            ],
+        };
+        let flat = flatten(&parse(&formatted));
+        assert_eq!(flat.plain, "a secret emoji b");
+        assert_eq!(flat.spoiler_spans, vec![SpoilerSpan { start: 2, end: 8 }]);
+        assert_eq!(
+            flat.emoji_spans,
+            vec![EmojiSpan {
+                start: 9,
+                end: 14,
+                id: 42
+            }]
+        );
+        assert_eq!(flat.markup, "a secret emoji b");
+    }
+
+    #[test]
+    fn flatten_emoji_offsets_include_escaping_and_utf8() {
+        let formatted = FormattedText {
+            text: "🙂 <&> 🎉".to_string(),
+            entities: vec![
+                entity(
+                    0,
+                    2,
+                    TextEntityType::CustomEmoji(tdlib::types::TextEntityTypeCustomEmoji {
+                        custom_emoji_id: 1,
+                    }),
+                ),
+                entity(
+                    7,
+                    2,
+                    TextEntityType::CustomEmoji(tdlib::types::TextEntityTypeCustomEmoji {
+                        custom_emoji_id: 2,
+                    }),
+                ),
+            ],
+        };
+        let flat = flatten(&parse(&formatted));
+        assert_eq!(flat.emoji_spans.len(), 2);
+        assert_eq!(&flat.plain[flat.emoji_spans[0].start..flat.emoji_spans[0].end], "🙂");
+        assert_eq!(&flat.plain[flat.emoji_spans[1].start..flat.emoji_spans[1].end], "🎉");
+        assert!(flat.markup.contains("&lt;&amp;&gt;"));
     }
 }

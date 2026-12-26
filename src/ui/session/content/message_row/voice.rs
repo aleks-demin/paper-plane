@@ -155,8 +155,8 @@ impl MessageBaseExt for MessageVoiceNote {
         }
 
         imp.message_bubble.update_from_message(message, true);
-        imp.message_bubble.add_message_label_class("caption");
-        imp.message_bubble.add_message_label_class("dim-label");
+        imp.message_bubble.add_message_caption_class("caption");
+        imp.message_bubble.add_message_caption_class("dim-label");
 
         // Update the message.
         let handler_id = message.connect_content_notify(clone!(

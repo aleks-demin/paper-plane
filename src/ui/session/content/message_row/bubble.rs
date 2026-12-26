@@ -44,7 +44,7 @@ mod imp {
         #[template_child]
         pub(super) prefix_bin: TemplateChild<adw::Bin>,
         #[template_child]
-        pub(super) message_label: TemplateChild<ui::MessageLabel>,
+        pub(super) message_caption: TemplateChild<ui::MessageCaption>,
         #[template_child]
         pub(super) indicators: TemplateChild<ui::MessageIndicators>,
         #[template_child]
@@ -143,6 +143,8 @@ impl MessageBubble {
     pub(crate) fn update_from_message(&self, message: &model::Message, force_hide_sender: bool) {
         let imp = self.imp();
 
+        imp.message_caption
+            .set_session(Some(message.chat_().session_()));
         imp.indicators.set_message(message.upcast_ref());
         imp.reactions.set_message(message.clone().upcast());
 
@@ -232,13 +234,13 @@ impl MessageBubble {
         let imp = self.imp();
 
         if rich_text.is_empty() {
-            imp.message_label.set_rich_text(RichText::default());
-            imp.message_label.set_visible(false);
+            imp.message_caption.set_rich_text(RichText::default());
+            imp.message_caption.set_visible(false);
 
             self.remove_css_class("with-label");
         } else {
-            imp.message_label.set_rich_text(rich_text);
-            imp.message_label.set_visible(true);
+            imp.message_caption.set_rich_text(rich_text);
+            imp.message_caption.set_visible(true);
 
             self.add_css_class("with-label");
         }
@@ -246,8 +248,8 @@ impl MessageBubble {
         self.update_indicators_position();
     }
 
-    pub(crate) fn add_message_label_class(&self, class: &str) {
-        self.imp().message_label.add_label_class(class);
+    pub(crate) fn add_message_caption_class(&self, class: &str) {
+        self.imp().message_caption.add_label_class(class);
     }
 
     pub(crate) fn set_suffix(&self, prefix: Option<&gtk::Widget>) {
@@ -273,12 +275,12 @@ impl MessageBubble {
     fn update_indicators_position(&self) {
         let imp = self.imp();
 
-        if imp.message_label.is_empty() && imp.message_label.indicators().is_some() {
-            imp.message_label.set_indicators(None);
+        if imp.message_caption.is_empty() && imp.message_caption.indicators().is_some() {
+            imp.message_caption.set_indicators(None);
             imp.overlay.add_overlay(&*imp.indicators);
-        } else if !imp.message_label.is_empty() && imp.message_label.indicators().is_none() {
+        } else if !imp.message_caption.is_empty() && imp.message_caption.indicators().is_none() {
             imp.overlay.remove_overlay(&*imp.indicators);
-            imp.message_label
+            imp.message_caption
                 .set_indicators(Some(imp.indicators.clone()));
         }
     }

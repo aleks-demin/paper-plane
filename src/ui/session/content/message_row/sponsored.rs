@@ -51,7 +51,7 @@ mod imp {
         #[template_child]
         pub(super) media_box: TemplateChild<gtk::Box>,
         #[template_child]
-        pub(super) message_label: TemplateChild<ui::MessageLabel>,
+        pub(super) message_caption: TemplateChild<ui::MessageCaption>,
         #[template_child]
         pub(super) action_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -161,6 +161,7 @@ impl ui::MessageBaseExt for MessageSponsored {
 
         let chat = message.chat_();
         let session = chat.session_();
+        imp.message_caption.set_session(Some(session.clone()));
         let (caption, tile): (RichText, Option<gtk::Widget>) = match message.content().0 {
             tdlib::enums::MessageContent::MessageText(data) => (rich_text::parse(&data.text), None),
             tdlib::enums::MessageContent::MessagePhoto(data) => {
@@ -241,11 +242,11 @@ impl ui::MessageBaseExt for MessageSponsored {
         }
 
         if caption.is_empty() {
-            imp.message_label.set_rich_text(RichText::default());
-            imp.message_label.set_visible(false);
+            imp.message_caption.set_rich_text(RichText::default());
+            imp.message_caption.set_visible(false);
         } else {
-            imp.message_label.set_rich_text(caption);
-            imp.message_label.set_visible(true);
+            imp.message_caption.set_rich_text(caption);
+            imp.message_caption.set_visible(true);
         }
 
         self.set_accent(Some(message.accent_color_id()));

@@ -71,7 +71,7 @@ mod imp {
         pub(super) top_bar_title_label: TemplateChild<gtk::Inscription>,
         #[template_child]
         pub(super) top_bar_message_label_box: TemplateChild<gtk::Box>,
-        pub(super) top_bar_message_label: RefCell<Option<ui::SpoilerLabel>>,
+        pub(super) top_bar_message_label: RefCell<Option<ui::RichTextLabel>>,
         #[template_child]
         pub(super) message_entry: TemplateChild<ui::MessageEntry>,
         #[template_child]
@@ -251,7 +251,7 @@ mod imp {
                 }
             ));
 
-            let top_bar_message_label = ui::SpoilerLabel::new();
+            let top_bar_message_label = ui::RichTextLabel::new();
             let inner = top_bar_message_label.inner();
             inner.set_ellipsize(pango::EllipsizeMode::End);
             inner.set_xalign(0.0);

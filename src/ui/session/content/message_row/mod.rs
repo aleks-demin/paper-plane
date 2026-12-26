@@ -1,10 +1,10 @@
 mod album_layout;
 mod base;
 mod bubble;
+mod caption;
 mod document;
 mod file_status;
 mod indicators;
-mod label;
 mod location;
 mod media_album;
 mod media_album_grid;
@@ -45,7 +45,7 @@ pub(crate) use self::document::MessageDocument;
 pub(crate) use self::document::StatusIndicator as MessageDocumentStatusIndicator;
 pub(crate) use self::file_status::FileStatus;
 pub(crate) use self::indicators::MessageIndicators;
-pub(crate) use self::label::MessageLabel;
+pub(crate) use self::caption::MessageCaption;
 pub(crate) use self::location::MessageLocation;
 pub(crate) use self::media_album::MessageMediaAlbum;
 pub(crate) use self::media_album_grid::MediaAlbumGrid;
@@ -607,7 +607,7 @@ impl Row {
             .content
             .borrow()
             .as_ref()
-            .and_then(|content| find_message_label(content));
+            .and_then(|content| find_message_caption(content));
 
         let Some(label) = label else {
             return;
@@ -767,14 +767,14 @@ impl Row {
     }
 }
 
-fn find_message_label(widget: &gtk::Widget) -> Option<ui::MessageLabel> {
-    if let Some(label) = widget.downcast_ref::<ui::MessageLabel>() {
+fn find_message_caption(widget: &gtk::Widget) -> Option<ui::MessageCaption> {
+    if let Some(label) = widget.downcast_ref::<ui::MessageCaption>() {
         return Some(label.clone());
     }
 
     let mut child = widget.first_child();
     while let Some(child_) = child {
-        if let Some(label) = find_message_label(&child_) {
+        if let Some(label) = find_message_caption(&child_) {
             return Some(label);
         }
         child = child_.next_sibling();

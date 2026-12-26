@@ -41,7 +41,7 @@ mod imp {
         pub(super) minithumbnail: TemplateChild<ui::SidebarMiniThumbnail>,
         #[template_child]
         pub(super) subtitle_label_box: TemplateChild<gtk::Box>,
-        pub(super) subtitle_label: RefCell<Option<ui::SpoilerLabel>>,
+        pub(super) subtitle_label: RefCell<Option<ui::RichTextLabel>>,
         #[template_child]
         pub(super) status_stack: TemplateChild<gtk::Stack>,
         #[template_child]
@@ -146,7 +146,7 @@ mod imp {
 
             let obj = &*self.obj();
 
-            let subtitle_label = ui::SpoilerLabel::new();
+            let subtitle_label = ui::RichTextLabel::new();
             let inner = subtitle_label.inner();
             inner.set_ellipsize(pango::EllipsizeMode::End);
             inner.set_xalign(0.0);

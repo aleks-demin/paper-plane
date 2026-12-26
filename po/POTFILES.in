@@ -93,6 +93,8 @@ src/ui/session/content/message_row/base.blp
 src/ui/session/content/message_row/base.rs
 src/ui/session/content/message_row/bubble.blp
 src/ui/session/content/message_row/bubble.rs
+src/ui/session/content/message_row/caption.blp
+src/ui/session/content/message_row/caption.rs
 src/ui/session/content/message_row/document/file_status.rs
 src/ui/session/content/message_row/document/mod.blp
 src/ui/session/content/message_row/document/mod.rs
@@ -100,8 +102,6 @@ src/ui/session/content/message_row/document/status_indicator.blp
 src/ui/session/content/message_row/document/status_indicator.rs
 src/ui/session/content/message_row/indicators.blp
 src/ui/session/content/message_row/indicators.rs
-src/ui/session/content/message_row/label.blp
-src/ui/session/content/message_row/label.rs
 src/ui/session/content/message_row/location.blp
 src/ui/session/content/message_row/location.rs
 src/ui/session/content/message_row/media_download_button.blp

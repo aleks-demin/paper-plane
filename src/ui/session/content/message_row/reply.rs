@@ -43,7 +43,7 @@ mod imp {
         pub(super) labels_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub(super) sender_label: TemplateChild<gtk::Label>,
-        pub(super) message_label: RefCell<Option<ui::SpoilerLabel>>,
+        pub(super) message_label: RefCell<Option<ui::RichTextLabel>>,
     }
 
     #[glib::object_subclass]
@@ -80,7 +80,7 @@ mod imp {
 
             let obj = self.obj();
 
-            let message_label = ui::SpoilerLabel::new();
+            let message_label = ui::RichTextLabel::new();
             let inner = message_label.inner();
             inner.set_ellipsize(pango::EllipsizeMode::End);
             inner.set_xalign(0.0);
