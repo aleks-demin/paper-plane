@@ -174,25 +174,19 @@ impl MessageMediaAlbum {
 
         match &content.0 {
             tdlib::enums::MessageContent::MessagePhoto(data) => {
-                let tile = ui::MediaPhotoTile::default();
+                let tile = ui::MediaTile::default();
                 tile.set_photo(session, &data.photo);
                 tile.set_has_spoiler(data.has_spoiler);
                 tile.upcast()
             }
             tdlib::enums::MessageContent::MessageVideo(data) => {
-                let tile = ui::MediaVideoTile::default();
+                let tile = ui::MediaTile::default();
                 tile.set_video(session, &data.video);
                 tile.set_has_spoiler(data.has_spoiler);
                 tile.upcast()
             }
-            tdlib::enums::MessageContent::MessageAnimation(data) => {
-                let tile = ui::MediaVideoTile::default();
-                tile.set_animation(session, &data.animation);
-                tile.set_has_spoiler(data.has_spoiler);
-                tile.upcast()
-            }
-            // Albums only contain photos, videos and animations, but a
-            // content update could change the type of a message.
+            // Albums only contain photos and videos, but a content update
+            // could change the type of a message.
             _ => gtk::Label::new(Some("Unsupported")).upcast(),
         }
     }
@@ -220,12 +214,8 @@ impl MessageMediaAlbum {
             let item = tile
                 .as_ref()
                 .and_then(|tile| {
-                    tile.downcast_ref::<ui::MediaPhotoTile>()
-                        .and_then(ui::MediaPhotoTile::viewer_item)
-                        .or_else(|| {
-                            tile.downcast_ref::<ui::MediaVideoTile>()
-                                .and_then(ui::MediaVideoTile::viewer_item)
-                        })
+                    tile.downcast_ref::<ui::MediaTile>()
+                        .and_then(ui::MediaTile::viewer_item)
                 })
                 .or_else(|| ViewerItem::from_message(&message));
 
@@ -252,11 +242,11 @@ impl MessageMediaAlbum {
                 continue;
             };
 
-            if let Some(photo_tile) = tile.downcast_ref::<ui::MediaPhotoTile>() {
-                photo_tile.clear_on_open_callback();
-            } else if let Some(video_tile) = tile.downcast_ref::<ui::MediaVideoTile>() {
-                video_tile.clear_on_open_callback();
-            }
+            let Some(media_tile) = tile.downcast_ref::<ui::MediaTile>() else {
+                continue;
+            };
+
+            media_tile.clear_on_open_callback();
 
             let Some(index) = entries
                 .iter()
@@ -266,26 +256,14 @@ impl MessageMediaAlbum {
             };
 
             let chat = message.chat_();
-
-            if let Some(photo_tile) = tile.downcast_ref::<ui::MediaPhotoTile>() {
-                let entries = entries.clone();
-                let tile_weak = photo_tile.downgrade();
-                photo_tile.set_on_open_callback(move || {
-                    let Some(tile) = tile_weak.upgrade() else {
-                        return;
-                    };
-                    MediaViewer::present(&tile, &chat, entries.clone(), index);
-                });
-            } else if let Some(video_tile) = tile.downcast_ref::<ui::MediaVideoTile>() {
-                let entries = entries.clone();
-                let tile_weak = video_tile.downgrade();
-                video_tile.set_on_open_callback(move || {
-                    let Some(tile) = tile_weak.upgrade() else {
-                        return;
-                    };
-                    MediaViewer::present(&tile, &chat, entries.clone(), index);
-                });
-            }
+            let entries = entries.clone();
+            let tile_weak = media_tile.downgrade();
+            media_tile.set_on_open_callback(move || {
+                let Some(tile) = tile_weak.upgrade() else {
+                    return;
+                };
+                MediaViewer::present(&tile, &chat, entries.clone(), index);
+            });
         }
     }
 

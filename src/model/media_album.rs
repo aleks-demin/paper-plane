@@ -50,7 +50,7 @@ glib::wrapper! {
     pub(crate) struct MediaAlbum(ObjectSubclass<imp::MediaAlbum>);
 }
 
-/// A group of media messages (photos, videos and animations) that were sent
+/// A group of media messages (photos and videos) that were sent
 /// together as an album.
 ///
 /// The messages are kept in a [`gio::ListStore`] sorted ascending by id. The

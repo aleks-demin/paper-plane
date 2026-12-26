@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
+use adw::prelude::BinExt;
 use glib::clone;
 use glib::closure;
 use gtk::glib;
@@ -15,6 +16,13 @@ use crate::ui::MediaViewer;
 use crate::ui::MessageBaseExt;
 use crate::ui::ViewerEntry;
 
+/// The tile currently hosted by a `MessageVideo` row.
+#[derive(Debug)]
+enum VideoTile {
+    Video(ui::MediaTile),
+    Animation(ui::AnimationTile),
+}
+
 mod imp {
     use super::*;
 
@@ -24,10 +32,11 @@ mod imp {
         pub(super) binding: RefCell<Option<gtk::ExpressionWatch>>,
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) message: glib::WeakRef<model::Message>,
+        pub(super) media_tile: RefCell<Option<VideoTile>>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
-        pub(super) video_tile: TemplateChild<ui::MediaVideoTile>,
+        pub(super) media_bin: TemplateChild<adw::Bin>,
     }
 
     #[glib::object_subclass]
@@ -152,21 +161,48 @@ impl MessageVideo {
         content: &tdlib::enums::MessageContent,
         session: &model::ClientStateSession,
     ) {
-        let video_tile = &*self.imp().video_tile;
+        let imp = self.imp();
 
         match content {
             tdlib::enums::MessageContent::MessageAnimation(data) => {
-                video_tile.clear_on_open_callback();
-                video_tile.set_fit_mode(true);
-                video_tile.set_animation(session, &data.animation);
-                video_tile.set_has_spoiler(data.has_spoiler);
+                let existing = match imp.media_tile.borrow().as_ref() {
+                    Some(VideoTile::Animation(tile)) => Some(tile.clone()),
+                    _ => None,
+                };
+                let tile = match existing {
+                    Some(tile) => tile,
+                    None => {
+                        let tile = ui::AnimationTile::default();
+                        imp.media_bin.set_child(Some(&tile));
+                        imp.media_tile
+                            .replace(Some(VideoTile::Animation(tile.clone())));
+                        tile
+                    }
+                };
+
+                tile.set_fit_mode(true);
+                tile.set_animation(session, &data.animation);
+                tile.set_has_spoiler(data.has_spoiler);
             }
             tdlib::enums::MessageContent::MessageVideo(data) => {
+                let existing = match imp.media_tile.borrow().as_ref() {
+                    Some(VideoTile::Video(tile)) => Some(tile.clone()),
+                    _ => None,
+                };
+                let tile = match existing {
+                    Some(tile) => tile,
+                    None => {
+                        let tile = ui::MediaTile::default();
+                        imp.media_bin.set_child(Some(&tile));
+                        imp.media_tile.replace(Some(VideoTile::Video(tile.clone())));
+                        tile
+                    }
+                };
+
                 let chat = message.chat_();
-                video_tile.set_fit_mode(true);
                 let message_id = message.id();
-                let tile_weak = video_tile.downgrade();
-                video_tile.set_on_open_callback(move || {
+                let tile_weak = tile.downgrade();
+                tile.set_on_open_callback(move || {
                     let Some(tile) = tile_weak.upgrade() else {
                         return;
                     };
@@ -175,8 +211,9 @@ impl MessageVideo {
                     };
                     MediaViewer::present(&tile, &chat, vec![ViewerEntry { item, message_id }], 0);
                 });
-                video_tile.set_video(session, &data.video);
-                video_tile.set_has_spoiler(data.has_spoiler);
+                tile.set_fit_mode(true);
+                tile.set_video(session, &data.video);
+                tile.set_has_spoiler(data.has_spoiler);
             }
             _ => unreachable!(),
         }

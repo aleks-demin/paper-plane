@@ -21,27 +21,38 @@ use crate::utils;
 /// The duration of the crossfade animation, in ms.
 const CROSSFADE_DURATION: u32 = 500;
 
+/// The kind of media currently shown by a tile.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum MediaKind {
+    #[default]
+    Photo,
+    Video,
+}
+
 mod imp {
     use super::*;
 
     #[derive(Default, Properties)]
-    #[properties(wrapper_type = super::MediaPhotoTile)]
-    pub(crate) struct MediaPhotoTile {
-        /// The aspect ratio (width over height) of the photo shown by this
+    #[properties(wrapper_type = super::MediaTile)]
+    pub(crate) struct MediaTile {
+        /// The aspect ratio (width over height) of the media shown by this
         /// tile, used by the album grid to compute the tile size.
         #[property(get, default = 1.0)]
         pub(super) aspect_ratio: Cell<f64>,
-        /// Whether the photo is shown fully over a blurred backdrop instead
+        /// Whether the media is shown fully over a blurred backdrop instead
         /// of being cropped to fill the tile.
         pub(super) fit_mode: Cell<bool>,
+        /// The kind of media currently shown by this tile.
+        pub(super) kind: Cell<MediaKind>,
         pub(super) overlay: gtk::Overlay,
         pub(super) spoiler_overlay: OnceCell<BlurOverlay>,
         pub(super) picture: super::super::MediaPicture,
+        pub(super) indicator: gtk::Label,
         pub(super) download_button: super::super::MediaDownloadButton,
         pub(super) click: gtk::GestureClick,
         pub(super) loader: super::super::MediaLoader,
         /// The shared preview component rendering the minithumbnail or the
-        /// high-resolution photo while the full-resolution photo is not
+        /// high-resolution thumbnail while the full-resolution media is not
         /// displayed yet.
         pub(super) thumbnail: super::super::MediaThumbnail,
         /// The API to keep track of the animation that fades the thumbnail
@@ -55,6 +66,12 @@ mod imp {
         pub(super) image_loading: Cell<bool>,
         /// The photo that is currently displayed.
         pub(super) photo: RefCell<Option<tdlib::types::Photo>>,
+        /// The original file name of the current video.
+        pub(super) file_name: RefCell<String>,
+        /// The MIME type of the current video.
+        pub(super) mime_type: RefCell<String>,
+        /// The duration of the current video in seconds.
+        pub(super) video_duration_secs: Cell<i64>,
         /// The callback to invoke when the user opens the media.
         ///
         /// Callers use it to show the media viewer, and may perform
@@ -65,13 +82,13 @@ mod imp {
     }
 
     #[glib::object_subclass]
-    impl ObjectSubclass for MediaPhotoTile {
-        const NAME: &'static str = "PaplMediaPhotoTile";
-        type Type = super::MediaPhotoTile;
+    impl ObjectSubclass for MediaTile {
+        const NAME: &'static str = "PaplMediaTile";
+        type Type = super::MediaTile;
         type ParentType = gtk::Widget;
     }
 
-    impl ObjectImpl for MediaPhotoTile {
+    impl ObjectImpl for MediaTile {
         fn properties() -> &'static [glib::ParamSpec] {
             Self::derived_properties()
         }
@@ -100,6 +117,12 @@ mod imp {
             self.thumbnail.set_hexpand(true);
             self.thumbnail.set_vexpand(true);
             self.overlay.add_overlay(&self.thumbnail);
+
+            self.indicator.set_halign(gtk::Align::Start);
+            self.indicator.set_valign(gtk::Align::Start);
+            self.indicator.add_css_class("osd-indicator");
+            self.indicator.set_visible(false);
+            self.overlay.add_overlay(&self.indicator);
 
             self.download_button.set_halign(gtk::Align::Center);
             self.download_button.set_valign(gtk::Align::Center);
@@ -169,54 +192,80 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for MediaPhotoTile {
+    impl WidgetImpl for MediaTile {
         fn map(&self) {
             self.parent_map();
 
             // The download is started when the widget is shown, so that
-            // photos that are only scrolled past are not downloaded.
-            self.obj().imp().loader.maybe_start_auto_download();
+            // media that is only scrolled past is not downloaded.
+            let obj = self.obj();
+            let imp = obj.imp();
+            imp.loader.maybe_start_auto_download();
+
+            if imp.kind.get() == MediaKind::Video {
+                if let Some(session) = imp.loader.session() {
+                    imp.thumbnail.maybe_download_thumbnail(&session);
+                }
+                obj.try_show_thumbnail();
+            }
         }
     }
 }
 
 glib::wrapper! {
-    pub(crate) struct MediaPhotoTile(ObjectSubclass<imp::MediaPhotoTile>)
+    pub(crate) struct MediaTile(ObjectSubclass<imp::MediaTile>)
         @extends gtk::Widget;
 }
 
-impl Default for MediaPhotoTile {
+impl Default for MediaTile {
     fn default() -> Self {
         glib::Object::new()
     }
 }
 
-/// A tile of a media album (or a single media message) showing a photo.
-impl MediaPhotoTile {
-    /// Sets whether the photo is shown fully over a blurred backdrop instead
+/// A tile of a media album (or a single media message) showing a photo or a
+/// video preview.
+///
+/// The tile never plays videos inline: clicking it opens the media viewer,
+/// which plays the video full screen.
+impl MediaTile {
+    /// Sets whether the media is shown fully over a blurred backdrop instead
     /// of being cropped to fill the tile.
     ///
-    /// This is used for single photos, whose tile can be wider than the photo
-    /// because of a caption. Album tiles keep the default cropping behavior.
+    /// This is used for single photos and videos, whose tile can be wider
+    /// than the media because of a caption. Album tiles keep the default
+    /// cropping behavior.
     pub(crate) fn set_fit_mode(&self, fit_mode: bool) {
-        self.imp().fit_mode.set(fit_mode);
-        self.update_fit_mode();
-    }
-
-    /// Applies the fit mode to the picture and its preview backdrop.
-    fn update_fit_mode(&self) {
         let imp = self.imp();
 
-        if !imp.fit_mode.get() {
-            imp.picture.set_content_fit(gtk::ContentFit::Cover);
-            imp.picture.set_backdrop(None::<&gdk::Paintable>);
+        if imp.fit_mode.get() == fit_mode {
             return;
         }
 
-        imp.picture.set_content_fit(gtk::ContentFit::Contain);
-        let preview = imp.thumbnail.preview_texture();
-        imp.picture.set_backdrop(preview.as_ref());
-        imp.thumbnail.set_visible(false);
+        imp.fit_mode.set(fit_mode);
+        self.apply_fit_mode();
+    }
+
+    /// Applies the fit mode to the picture and its preview.
+    fn apply_fit_mode(&self) {
+        let imp = self.imp();
+        let fit_mode = imp.fit_mode.get();
+
+        imp.picture.set_content_fit(if fit_mode {
+            gtk::ContentFit::Contain
+        } else {
+            gtk::ContentFit::Cover
+        });
+
+        if fit_mode {
+            if let Some(paintable) = imp.picture.paintable() {
+                imp.picture.set_backdrop(Some(&paintable));
+            }
+        } else {
+            imp.picture.set_backdrop(None::<&gdk::Paintable>);
+        }
+
+        imp.thumbnail.set_fit_mode(fit_mode);
     }
 
     /// Sets whether the media of this tile must be hidden under a spoiler
@@ -241,16 +290,57 @@ impl MediaPhotoTile {
     ) {
         let imp = self.imp();
 
-        self.disconnect_click_handler();
+        imp.kind.set(MediaKind::Photo);
         *imp.photo.borrow_mut() = Some(photo.clone());
 
         imp.thumbnail.bump_generation();
-        self.reset_to_preview();
         self.update_photo_size_with_session(session);
     }
 
+    /// Shows the given video.
+    pub(crate) fn set_video(
+        &self,
+        session: &model::ClientStateSession,
+        video: &tdlib::types::Video,
+    ) {
+        let imp = self.imp();
+
+        imp.kind.set(MediaKind::Video);
+        imp.file_name.replace(video.file_name.clone());
+        imp.mime_type.replace(video.mime_type.clone());
+        imp.video_duration_secs.set(video.duration as i64);
+
+        let aspect_ratio = video.width as f64 / video.height.max(1) as f64;
+        imp.aspect_ratio.set(aspect_ratio);
+        self.notify("aspect-ratio");
+        imp.picture.set_aspect_ratio(aspect_ratio);
+
+        imp.thumbnail.bump_generation();
+        self.reset_to_preview();
+        imp.thumbnail.set_preview(video.minithumbnail.as_ref());
+        imp.thumbnail.set_thumbnail(video.thumbnail.as_ref());
+        self.apply_fit_mode();
+
+        imp.loader.bind(session, MediaType::Video, &video.video);
+        self.update_status();
+
+        // If the widget is already shown, the pending downloads must be
+        // started right away instead of waiting for the next mapping.
+        if self.is_mapped() {
+            imp.loader.maybe_start_auto_download();
+            imp.thumbnail.maybe_download_thumbnail(session);
+            self.try_show_thumbnail();
+        }
+    }
+
     fn update_photo_size(&self) {
-        let Some(session) = self.imp().loader.session() else {
+        let imp = self.imp();
+
+        if imp.kind.get() != MediaKind::Photo {
+            return;
+        }
+
+        let Some(session) = imp.loader.session() else {
             return;
         };
 
@@ -259,7 +349,9 @@ impl MediaPhotoTile {
 
     fn update_photo_size_with_session(&self, session: &model::ClientStateSession) {
         let imp = self.imp();
-        let Some(photo) = &*imp.photo.borrow() else {
+
+        let photo = imp.photo.borrow().clone();
+        let Some(photo) = photo else {
             return;
         };
 
@@ -281,16 +373,10 @@ impl MediaPhotoTile {
 
         imp.thumbnail.set_preview(photo.minithumbnail.as_ref());
         imp.thumbnail.set_thumbnail(None);
-        self.update_fit_mode();
+        self.apply_fit_mode();
 
         imp.loader
             .bind(session, MediaType::Photo, &photo_size.photo);
-
-        // Show a low-resolution preview of the photo while it is not
-        // downloaded.
-        if imp.loader.status() != FileStatus::Downloaded {
-            imp.thumbnail.show_preview();
-        }
 
         self.update_status();
 
@@ -309,13 +395,21 @@ impl MediaPhotoTile {
         match status {
             FileStatus::Downloaded => {
                 imp.download_button.set_visible(false);
-                self.disconnect_click_handler();
 
-                if let Some(path) = imp.loader.path() {
-                    self.load_image(path.to_string());
+                match imp.kind.get() {
+                    MediaKind::Photo => {
+                        if let Some(path) = imp.loader.path() {
+                            self.load_image(path.to_string());
+                        }
+                    }
+                    MediaKind::Video => {
+                        // Show the preview until the media viewer is opened,
+                        // so that the tile is not empty.
+                        self.try_show_thumbnail();
+                    }
                 }
 
-                // Downloaded photos are opened in the media viewer.
+                // Downloaded media is opened in the media viewer.
                 self.connect_open_viewer_handler();
             }
             FileStatus::Downloading(progress) => {
@@ -339,7 +433,7 @@ impl MediaPhotoTile {
                 }
             }
             FileStatus::CanBeDownloaded => {
-                imp.thumbnail.show_preview();
+                self.try_show_thumbnail();
 
                 imp.download_button.set_visible(true);
                 imp.download_button.set_status(FileStatus::CanBeDownloaded);
@@ -352,9 +446,42 @@ impl MediaPhotoTile {
                     }
                 ));
             }
-            // Photos are never uploaded by this client.
+            // Photos and videos are never uploaded by this client.
             FileStatus::Uploading(_) => {}
         }
+
+        self.update_indicator();
+    }
+
+    /// Updates the label of the OSD indicator according to the current media
+    /// and the status of the loader.
+    ///
+    /// Photos have no indicator. Videos show their duration, plus the file
+    /// size as long as the file has to be downloaded manually.
+    fn update_indicator(&self) {
+        let imp = self.imp();
+
+        if imp.kind.get() == MediaKind::Photo {
+            imp.indicator.set_label("");
+            imp.indicator.set_visible(false);
+            return;
+        }
+
+        imp.indicator.set_visible(true);
+
+        let mut label = format_duration(imp.video_duration_secs.get());
+
+        if imp.loader.status() == FileStatus::CanBeDownloaded {
+            label.push(' ');
+            label.push_str(&glib::format_size(imp.loader.size()));
+        }
+
+        imp.indicator.set_label(&label);
+    }
+
+    /// Shows the best available preview of the media.
+    fn try_show_thumbnail(&self) {
+        self.imp().thumbnail.try_show_thumbnail();
     }
 
     /// Shows the preview immediately and discards any pending decode of the
@@ -364,12 +491,13 @@ impl MediaPhotoTile {
 
         imp.image_generation.set(imp.image_generation.get() + 1);
         imp.image_loading.set(false);
+        self.disconnect_click_handler();
 
         if let Some(animation) = imp.thumbnail_fade_animation.get() {
             animation.pause();
         }
         imp.thumbnail.set_opacity(1.0);
-        imp.thumbnail.set_visible(!imp.fit_mode.get());
+        imp.thumbnail.set_visible(true);
         imp.picture.set_paintable(gdk::Paintable::NONE);
         imp.picture.set_backdrop(None::<&gdk::Paintable>);
     }
@@ -405,10 +533,9 @@ impl MediaPhotoTile {
 
                         if imp.fit_mode.get() {
                             imp.picture.set_backdrop(Some(&texture));
-                            imp.thumbnail.set_visible(false);
-                        } else {
-                            obj.fade_out_thumbnail();
                         }
+
+                        obj.fade_out_thumbnail();
                     }
                     Err(e) => {
                         log::warn!("Error decoding an image: {e:?}");
@@ -463,20 +590,32 @@ impl MediaPhotoTile {
         self.imp().open_callback.replace(None);
     }
 
-    /// Builds the viewer item of the photo of this tile.
+    /// Builds the viewer item of the media of this tile.
     ///
-    /// The viewer shows the full-resolution version of the photo, which may
-    /// still have to be downloaded.
+    /// For videos, the file is taken from the loader, which tracks the file
+    /// updates, so that it is more recent than the snapshot of the message
+    /// content.
     pub(crate) fn viewer_item(&self) -> Option<ViewerItem> {
         let imp = self.imp();
 
-        let photo = imp.photo.borrow().clone()?;
-        let photo_size = photo.sizes.last()?.clone();
+        match imp.kind.get() {
+            MediaKind::Photo => {
+                let photo = imp.photo.borrow().clone()?;
+                let photo_size = photo.sizes.last()?.clone();
 
-        Some(ViewerItem::Photo {
-            file: photo_size.photo,
-            placeholder: imp.thumbnail.preview_texture(),
-        })
+                Some(ViewerItem::Photo {
+                    file: photo_size.photo,
+                    placeholder: imp.thumbnail.preview_texture(),
+                })
+            }
+            MediaKind::Video => Some(ViewerItem::Video {
+                file: imp.loader.file()?,
+                placeholder: imp.thumbnail.preview_texture(),
+                is_animation: false,
+                file_name: imp.file_name.borrow().clone(),
+                mime_type: imp.mime_type.borrow().clone(),
+            }),
+        }
     }
 
     /// Invokes the callback that opens the media viewer.
@@ -502,5 +641,19 @@ impl MediaPhotoTile {
         if let Some(handler_id) = self.imp().click_handler_id.borrow_mut().take() {
             self.imp().click.disconnect(handler_id);
         }
+    }
+}
+
+/// Formats a duration in seconds as `h:mm:ss`, or as `m:ss` if it is shorter
+/// than an hour.
+fn format_duration(time: i64) -> String {
+    let seconds = time % 60;
+    let minutes = (time % (60 * 60)) / 60;
+    let hours = time / (60 * 60);
+
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
     }
 }

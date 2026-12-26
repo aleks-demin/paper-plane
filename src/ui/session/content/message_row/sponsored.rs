@@ -166,7 +166,7 @@ impl ui::MessageBaseExt for MessageSponsored {
             tdlib::enums::MessageContent::MessageText(data) => (rich_text::parse(&data.text), None),
             tdlib::enums::MessageContent::MessagePhoto(data) => {
                 let caption = rich_text::parse(&data.caption);
-                let tile = ui::MediaPhotoTile::default();
+                let tile = ui::MediaTile::default();
                 tile.set_max_height(SPONSORED_MEDIA_MAX_HEIGHT);
                 let click_message = message.clone();
                 let tile_chat = chat.clone();
@@ -193,7 +193,7 @@ impl ui::MessageBaseExt for MessageSponsored {
             }
             tdlib::enums::MessageContent::MessageVideo(data) => {
                 let caption = rich_text::parse(&data.caption);
-                let tile = ui::MediaVideoTile::default();
+                let tile = ui::MediaTile::default();
                 tile.set_max_height(SPONSORED_MEDIA_MAX_HEIGHT);
                 let click_message = message.clone();
                 let tile_chat = chat.clone();
@@ -220,7 +220,7 @@ impl ui::MessageBaseExt for MessageSponsored {
             }
             tdlib::enums::MessageContent::MessageAnimation(data) => {
                 let caption = rich_text::parse(&data.caption);
-                let tile = ui::MediaVideoTile::default();
+                let tile = ui::AnimationTile::default();
                 tile.set_max_height(SPONSORED_MEDIA_MAX_HEIGHT);
                 tile.set_animation(&session, &data.animation);
                 tile.set_has_spoiler(data.has_spoiler);

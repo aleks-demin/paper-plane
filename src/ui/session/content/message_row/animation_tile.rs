@@ -1,11 +1,9 @@
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use adw::prelude::*;
 use glib::clone;
-use glib::Properties;
 use gtk::gdk;
 use gtk::glib;
 use gtk::subclass::prelude::*;
@@ -14,36 +12,18 @@ use super::FileStatus;
 use crate::model;
 use crate::model::MediaType;
 use crate::ui::BlurOverlay;
-use crate::ui::ViewerItem;
 
-const ANIMATION_INDICATOR_LABEL: &str = "GIF";
+const INDICATOR_LABEL: &str = "GIF";
 /// The duration of the crossfade animation, in ms.
 const CROSSFADE_DURATION: u32 = 180;
-
-/// The details of the video or animation shown by a tile.
-struct MediaDetails<'a> {
-    file: &'a tdlib::types::File,
-    aspect_ratio: f64,
-    duration_secs: i64,
-    is_animation: bool,
-    file_name: &'a str,
-    mime_type: &'a str,
-    minithumbnail: Option<&'a tdlib::types::Minithumbnail>,
-    thumbnail: Option<&'a tdlib::types::Thumbnail>,
-}
 
 mod imp {
     use super::*;
 
-    #[derive(Default, Properties)]
-    #[properties(wrapper_type = super::MediaVideoTile)]
-    pub(crate) struct MediaVideoTile {
-        /// The aspect ratio (width over height) of the media shown by this
-        /// tile, used by the album grid to compute the tile size.
-        #[property(get, default = 1.0)]
-        pub(super) aspect_ratio: Cell<f64>,
-        /// Whether the media is shown fully over a blurred backdrop instead
-        /// of being cropped to fill the tile.
+    #[derive(Default)]
+    pub(crate) struct AnimationTile {
+        /// Whether the animation is shown fully over a blurred backdrop
+        /// instead of being cropped to fill the tile.
         pub(super) fit_mode: Cell<bool>,
         pub(super) overlay: gtk::Overlay,
         pub(super) spoiler_overlay: OnceCell<BlurOverlay>,
@@ -52,32 +32,14 @@ mod imp {
         pub(super) download_button: super::super::MediaDownloadButton,
         pub(super) click: gtk::GestureClick,
         pub(super) loader: super::super::MediaLoader,
-        /// Whether the current media is an animation (GIF).
-        pub(super) is_animation: Cell<bool>,
-        /// The original file name of the current media.
-        pub(super) file_name: RefCell<String>,
-        /// The MIME type of the current media.
-        pub(super) mime_type: RefCell<String>,
-        /// The duration of the video in seconds. Always zero for animations.
-        pub(super) video_duration_secs: Cell<i64>,
-        /// The most recent state of the media file of this tile, as
-        /// reported by the loader.
-        pub(super) file: RefCell<Option<tdlib::types::File>>,
-        /// The callback to invoke when the user opens the media.
-        ///
-        /// Callers use it to show the media viewer, and may perform
-        /// additional actions such as reporting a sponsored message click.
-        pub(super) open_callback: RefCell<Option<Rc<dyn Fn()>>>,
-        /// The loaded media stream, if any. Only animations own a stream in
-        /// the chat; videos are played in the media viewer.
+        /// The loaded animation stream, if any.
         pub(super) media: RefCell<Option<gtk::MediaFile>>,
         pub(super) prepared_handler_id: RefCell<Option<glib::SignalHandlerId>>,
         /// Whether the playback should start as soon as the media stream is
-        /// ready, as a result of an explicit user action. Only animations
-        /// use this: videos are opened in the media viewer.
+        /// ready, as a result of an explicit user action.
         pub(super) pending_play: Cell<bool>,
-        /// Whether the video file has been loaded into a media stream.
-        /// This is set to true in [`Self::prepare_video`] and reset when
+        /// Whether the animation file has been loaded into a media stream.
+        /// This is set to true in [`Self::prepare_animation`] and reset when
         /// the stream is closed, so that the stream is only created once
         /// per media lifetime.
         pub(super) media_prepared: Cell<bool>,
@@ -85,7 +47,7 @@ mod imp {
         /// high-resolution thumbnail.
         pub(super) thumbnail: super::super::MediaThumbnail,
         /// The API to keep track of the animation that fades the thumbnail
-        /// out once the media starts playing.
+        /// out once the animation starts playing.
         pub(super) thumbnail_fade_animation: OnceCell<adw::TimedAnimation>,
         /// Whether the playback was paused with an explicit user action.
         ///
@@ -109,33 +71,19 @@ mod imp {
     }
 
     #[glib::object_subclass]
-    impl ObjectSubclass for MediaVideoTile {
-        const NAME: &'static str = "PaplMediaVideoTile";
-        type Type = super::MediaVideoTile;
+    impl ObjectSubclass for AnimationTile {
+        const NAME: &'static str = "PaplAnimationTile";
+        type Type = super::AnimationTile;
         type ParentType = gtk::Widget;
     }
 
-    impl ObjectImpl for MediaVideoTile {
-        fn properties() -> &'static [glib::ParamSpec] {
-            Self::derived_properties()
-        }
-
-        fn set_property(&self, id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
-            self.derived_set_property(id, value, pspec)
-        }
-
-        fn property(&self, id: usize, pspec: &glib::ParamSpec) -> glib::Value {
-            self.derived_property(id, pspec)
-        }
-
+    impl ObjectImpl for AnimationTile {
         fn constructed(&self) {
             self.parent_constructed();
 
             let obj = self.obj();
 
             obj.set_layout_manager(Some(gtk::BinLayout::new()));
-
-            self.aspect_ratio.set(1.0);
 
             self.picture.set_hexpand(true);
             self.picture.set_vexpand(true);
@@ -145,6 +93,7 @@ mod imp {
             self.thumbnail.set_vexpand(true);
             self.overlay.add_overlay(&self.thumbnail);
 
+            self.indicator.set_label(INDICATOR_LABEL);
             self.indicator.set_halign(gtk::Align::Start);
             self.indicator.set_valign(gtk::Align::Start);
             self.indicator.add_css_class("osd-indicator");
@@ -202,6 +151,22 @@ mod imp {
                 self.loader.disconnect(handler_id);
             }
 
+            if let Some(handler_id) = self.prepared_handler_id.take() {
+                if let Some(media) = self.media.borrow().as_ref() {
+                    media.disconnect(handler_id);
+                }
+            }
+
+            if let Some(media) = self.media.borrow_mut().take() {
+                media.pause();
+                media.clear();
+            }
+
+            for (adjustment, handler_id) in self.adjustment_handlers.borrow_mut().drain(..) {
+                adjustment.disconnect(handler_id);
+            }
+            self.list_view.set(None);
+
             self.thumbnail.unparent();
             if let Some(spoiler_overlay) = self.spoiler_overlay.get() {
                 spoiler_overlay.clear_child();
@@ -210,12 +175,12 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for MediaVideoTile {
+    impl WidgetImpl for AnimationTile {
         fn map(&self) {
             self.parent_map();
 
             // The download is started when the widget is shown, so that
-            // videos that are only scrolled past are not downloaded.
+            // animations that are only scrolled past are not downloaded.
             let obj = self.obj();
             let imp = obj.imp();
             imp.loader.maybe_start_auto_download();
@@ -223,8 +188,10 @@ mod imp {
             if let Some(session) = imp.loader.session() {
                 imp.thumbnail.maybe_download_thumbnail(&session);
             }
-            obj.try_show_thumbnail();
 
+            // Reconnect the click handler in case the playback was closed
+            // when the widget was unmapped.
+            obj.update_status();
             obj.attach_visibility_tracker();
         }
 
@@ -235,13 +202,7 @@ mod imp {
             // main thread at widget destruction could then freeze the whole
             // UI if the pipeline had gotten stuck in the meantime.
             let obj = self.obj();
-            let imp = obj.imp();
-
-            // Only animations own a media stream in the chat.
-            if imp.is_animation.get() {
-                obj.close_media();
-            }
-
+            obj.close_media();
             obj.detach_visibility_tracker();
             self.parent_unmap();
         }
@@ -257,25 +218,23 @@ mod imp {
 }
 
 glib::wrapper! {
-    pub(crate) struct MediaVideoTile(ObjectSubclass<imp::MediaVideoTile>)
+    pub(crate) struct AnimationTile(ObjectSubclass<imp::AnimationTile>)
         @extends gtk::Widget;
 }
 
-impl Default for MediaVideoTile {
+impl Default for AnimationTile {
     fn default() -> Self {
         glib::Object::new()
     }
 }
 
-/// A tile of a media album (or a single media message) showing a video or an
-/// animation (GIF).
-impl MediaVideoTile {
-    /// Sets whether the media is shown fully over a blurred backdrop instead
-    /// of being cropped to fill the tile.
+/// A tile showing an animation (GIF), which is played inline in the chat.
+impl AnimationTile {
+    /// Sets whether the animation is shown fully over a blurred backdrop
+    /// instead of being cropped to fill the tile.
     ///
-    /// This is used for single videos and animations, whose tile can be wider
-    /// than the media because of a caption. Album tiles keep the default
-    /// cropping behavior.
+    /// This is used for single animations, whose tile can be wider than the
+    /// animation because of a caption.
     pub(crate) fn set_fit_mode(&self, fit_mode: bool) {
         let imp = self.imp();
 
@@ -296,7 +255,7 @@ impl MediaVideoTile {
     }
 
     /// Updates the blurred backdrop of the main picture, which is shown while
-    /// an animation is playing.
+    /// the animation is playing.
     fn update_picture_backdrop(&self) {
         let imp = self.imp();
 
@@ -309,7 +268,7 @@ impl MediaVideoTile {
         imp.picture.set_backdrop(texture.as_ref());
     }
 
-    /// Sets whether the media of this tile must be hidden under a spoiler
+    /// Sets whether the animation of this tile must be hidden under a spoiler
     /// overlay.
     pub(crate) fn set_has_spoiler(&self, has_spoiler: bool) {
         let imp = self.imp();
@@ -320,98 +279,42 @@ impl MediaVideoTile {
         spoiler_overlay.set_hidden(has_spoiler);
     }
 
-    /// Shows the given video.
-    pub(crate) fn set_video(
-        &self,
-        session: &model::ClientStateSession,
-        video: &tdlib::types::Video,
-    ) {
-        self.update_media(
-            session,
-            MediaDetails {
-                file: &video.video,
-                aspect_ratio: video.width as f64 / video.height as f64,
-                duration_secs: video.duration as i64,
-                is_animation: false,
-                file_name: &video.file_name,
-                mime_type: &video.mime_type,
-                minithumbnail: video.minithumbnail.as_ref(),
-                thumbnail: video.thumbnail.as_ref(),
-            },
-        );
-    }
-
     /// Shows the given animation (GIF).
     pub(crate) fn set_animation(
         &self,
         session: &model::ClientStateSession,
         animation: &tdlib::types::Animation,
     ) {
-        self.update_media(
-            session,
-            MediaDetails {
-                file: &animation.animation,
-                aspect_ratio: animation.width as f64 / animation.height as f64,
-                duration_secs: 0,
-                is_animation: true,
-                file_name: &animation.file_name,
-                mime_type: &animation.mime_type,
-                minithumbnail: animation.minithumbnail.as_ref(),
-                thumbnail: animation.thumbnail.as_ref(),
-            },
-        );
-    }
-
-    fn update_media(&self, session: &model::ClientStateSession, details: MediaDetails<'_>) {
-        let MediaDetails {
-            file,
-            aspect_ratio,
-            duration_secs,
-            is_animation,
-            file_name,
-            mime_type,
-            minithumbnail,
-            thumbnail,
-        } = details;
-
         let imp = self.imp();
 
-        // This widget may be reused for other media, in which case the
-        // playback of the previous media needs to be stopped.
+        // This widget may be reused for other animations, in which case the
+        // playback of the previous one needs to be stopped.
         self.reset_media_state();
-
-        imp.is_animation.set(is_animation);
-        imp.file_name.replace(file_name.to_string());
-        imp.mime_type.replace(mime_type.to_string());
-        imp.video_duration_secs.set(duration_secs);
-        *imp.file.borrow_mut() = Some(file.clone());
-        // The loader still refers to the previous media here, so the
-        // indicator is finalized by `update_status` after binding below.
-        self.update_indicator();
+        imp.thumbnail.bump_generation();
 
         imp.picture.set_paintable(gdk::Paintable::NONE);
         imp.picture.set_backdrop(None::<&gdk::Paintable>);
 
-        imp.aspect_ratio.set(aspect_ratio);
-        self.notify("aspect-ratio");
+        let aspect_ratio = animation.width as f64 / animation.height.max(1) as f64;
         imp.picture.set_aspect_ratio(aspect_ratio);
-
-        imp.loader.bind(session, MediaType::Video, file);
-        self.update_status();
 
         // Store the low-resolution preview and the high-resolution thumbnail,
         // so that the preview is never empty. The component's generation is
         // bumped before binding the media, so that in-flight asynchronous
-        // operations for the previous media are discarded.
-        imp.thumbnail.set_preview(minithumbnail);
-        imp.thumbnail.set_thumbnail(thumbnail);
-        imp.thumbnail.bump_generation();
+        // operations for the previous animation are discarded.
+        imp.thumbnail.set_preview(animation.minithumbnail.as_ref());
+        imp.thumbnail.set_thumbnail(animation.thumbnail.as_ref());
+
+        imp.loader
+            .bind(session, MediaType::Video, &animation.animation);
+        self.update_status();
 
         // If the widget is already shown, the pending downloads must be
         // started right away instead of waiting for the next mapping.
         if self.is_mapped() {
             imp.loader.maybe_start_auto_download();
             imp.thumbnail.maybe_download_thumbnail(session);
+            self.try_show_thumbnail();
         }
     }
 
@@ -424,17 +327,12 @@ impl MediaVideoTile {
             FileStatus::Downloaded => {
                 imp.download_button.set_visible(false);
 
-                // Show the preview until the media is playing, so that the
-                // tile is not empty.
+                // Show the preview until the animation is playing, so that
+                // the tile is not empty.
                 self.try_show_thumbnail();
 
-                if imp.is_animation.get() {
-                    // Animations are played manually by clicking.
-                    self.connect_playback_toggle_handler();
-                } else {
-                    // Videos are opened in the media viewer on click.
-                    self.connect_open_viewer_handler();
-                }
+                // Animations are played manually by clicking.
+                self.connect_playback_toggle_handler();
             }
             FileStatus::Downloading(progress) => {
                 let manual = !imp.loader.is_auto();
@@ -457,6 +355,8 @@ impl MediaVideoTile {
                 }
             }
             FileStatus::CanBeDownloaded => {
+                self.try_show_thumbnail();
+
                 imp.download_button.set_visible(true);
                 imp.download_button.set_status(FileStatus::CanBeDownloaded);
 
@@ -468,34 +368,27 @@ impl MediaVideoTile {
                     }
                 ));
             }
-            // Videos are never uploaded by this client.
+            // Animations are never uploaded by this client.
             FileStatus::Uploading(_) => {}
         }
-
-        // The indicator depends on the loader status: it shows the file
-        // size while the download is pending.
-        self.update_indicator();
     }
 
-    /// Loads the video or animation located at `path` into a media stream
-    /// without starting the playback.
+    /// Loads the animation located at `path` into a media stream without
+    /// starting the playback.
     ///
     /// The playback is started as soon as the stream is ready, if a playback
     /// was requested meanwhile. Clicking the preview toggles the playback.
-    ///
-    /// Only animations reach this: videos are opened in the media viewer
-    /// instead.
-    fn prepare_video(&self, path: &glib::GString) {
+    fn prepare_animation(&self, path: &glib::GString) {
         let imp = self.imp();
 
         self.reset_media_state();
 
-        // The media may have been downloaded right before this call.
+        // The animation may have been downloaded right before this call.
         imp.download_button.set_visible(false);
 
         let media = gtk::MediaFile::for_filename(path.as_str());
         media.set_muted(true);
-        media.set_loop(imp.is_animation.get());
+        media.set_loop(true);
 
         // Start the playback as soon as the stream is ready, if a playback
         // was requested meanwhile.
@@ -513,17 +406,16 @@ impl MediaVideoTile {
         imp.picture.set_paintable(Some(&media));
 
         imp.media_prepared.set(true);
+
+        // Resetting the media state disconnected the click handler; connect
+        // it again so that clicking can pause the playback.
+        self.connect_playback_toggle_handler();
     }
 
     /// Stops the playback and drops the current media, resetting all
     /// associated state.
-    ///
-    /// This is used when the media is replaced or when this widget is
-    /// recycled for other media. The media metadata (animation type and
-    /// duration) is kept, as the callers set it anew right after this.
     fn reset_media_state(&self) {
         self.close_media();
-
         self.imp().user_paused.set(false);
     }
 
@@ -534,8 +426,8 @@ impl MediaVideoTile {
     /// full media pipeline behind, whose teardown happens synchronously on
     /// the main thread when the stream is eventually dropped. If such a
     /// leftover pipeline got stuck, the whole UI would freeze. The loader
-    /// binding and the media metadata are kept, so that the stream can be
-    /// prepared again later with [`Self::maybe_prepare_media`].
+    /// binding is kept, so that the stream can be prepared again later with
+    /// [`Self::maybe_prepare_media`].
     fn close_media(&self) {
         let imp = self.imp();
 
@@ -555,6 +447,7 @@ impl MediaVideoTile {
 
         imp.pending_play.set(false);
         imp.media_prepared.set(false);
+        imp.picture.set_paintable(gdk::Paintable::NONE);
         imp.picture.set_backdrop(None::<&gdk::Paintable>);
 
         self.disconnect_click_handler();
@@ -568,7 +461,7 @@ impl MediaVideoTile {
     /// and the stream has not been prepared yet.
     ///
     /// This is only called when the user explicitly clicks to play, so that
-    /// videos that are merely shown on screen do not keep a pipeline alive.
+    /// animations that are merely shown on screen do not keep a pipeline alive.
     fn maybe_prepare_media(&self) {
         let imp = self.imp();
 
@@ -578,7 +471,7 @@ impl MediaVideoTile {
 
         if imp.loader.status() == FileStatus::Downloaded {
             if let Some(path) = imp.loader.path() {
-                self.prepare_video(&path);
+                self.prepare_animation(&path);
             }
         }
 
@@ -588,13 +481,13 @@ impl MediaVideoTile {
 
     /// Shows the thumbnail as a preview if it has been downloaded already.
     ///
-    /// The video stream is not replaced while it is playing, so that the
+    /// The animation stream is not replaced while it is playing, so that the
     /// playback is not interrupted.
     fn try_show_thumbnail(&self) {
         let imp = self.imp();
 
         if imp.media.borrow().is_some() {
-            // The video stream is playing, so the thumbnail is not needed.
+            // The animation stream is playing, so the thumbnail is not needed.
             return;
         }
 
@@ -631,7 +524,7 @@ impl MediaVideoTile {
         self.fade_out_thumbnail();
     }
 
-    /// Fades the thumbnail out over the playing media.
+    /// Fades the thumbnail out over the playing animation.
     fn fade_out_thumbnail(&self) {
         let imp = self.imp();
         let animation = imp
@@ -670,15 +563,15 @@ impl MediaVideoTile {
         }
     }
 
-    /// Clicking the media preview starts or pauses the playback.
+    /// Clicking the animation preview starts or pauses the playback.
     ///
-    /// If the video has not been loaded into a media stream yet, the stream
-    /// is created on demand and playback starts as soon as it is ready.
+    /// If the animation has not been loaded into a media stream yet, the
+    /// stream is created on demand and playback starts as soon as it is ready.
     fn toggle_playback(&self) {
         let imp = self.imp();
 
         if imp.media.borrow().is_none() {
-            // The video has not been decoded yet. Create the stream and
+            // The animation has not been decoded yet. Create the stream and
             // start playback as soon as it is ready.
             imp.pending_play.set(true);
             self.maybe_prepare_media();
@@ -707,29 +600,6 @@ impl MediaVideoTile {
         }
     }
 
-    /// Updates the label of the OSD indicator according to the current media
-    /// and the status of the loader.
-    ///
-    /// Animations show a static label. Videos show their duration, plus the
-    /// file size as long as the file has to be downloaded manually.
-    fn update_indicator(&self) {
-        let imp = self.imp();
-
-        if imp.is_animation.get() {
-            imp.indicator.set_label(ANIMATION_INDICATOR_LABEL);
-            return;
-        }
-
-        let mut label = format_duration(imp.video_duration_secs.get());
-
-        if imp.loader.status() == FileStatus::CanBeDownloaded {
-            label.push(' ');
-            label.push_str(&glib::format_size(imp.loader.size()));
-        }
-
-        imp.indicator.set_label(&label);
-    }
-
     /// Starts tracking whether this widget is visible on screen.
     ///
     /// This watches the adjustments of the enclosing scrolled window and
@@ -750,7 +620,7 @@ impl MediaVideoTile {
             .and_downcast::<gtk::ListView>();
 
         let (Some(scrolled_window), Some(list_view)) = (scrolled_window, list_view) else {
-            log::warn!("Couldn't track the visibility of a video: no chat history found");
+            log::warn!("Couldn't track the visibility of an animation: no chat history found");
             return;
         };
 
@@ -850,7 +720,7 @@ impl MediaVideoTile {
         }
     }
 
-    /// Replaces the click gesture handler of the media preview.
+    /// Replaces the click gesture handler of the animation preview.
     fn replace_click_handler<F: Fn(&gtk::GestureClick, i32, f64, f64) + 'static>(&self, f: F) {
         let click = self.imp().click.clone();
 
@@ -878,69 +748,10 @@ impl MediaVideoTile {
         ));
     }
 
-    /// Connects the click gesture to open the media viewer.
-    fn connect_open_viewer_handler(&self) {
-        self.replace_click_handler(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |_, _, _, _| {
-                obj.open_viewer();
-            }
-        ));
-    }
-
-    /// Sets the maximum height of the media shown by this tile.
+    /// Sets the maximum height of the animation shown by this tile.
     pub(crate) fn set_max_height(&self, max_height: i32) {
         let imp = self.imp();
         imp.picture.set_max_height(max_height);
         imp.thumbnail.set_max_height(max_height);
-    }
-
-    /// Sets the callback called when the user opens the media.
-    pub(crate) fn set_on_open_callback<F: Fn() + 'static>(&self, callback: F) {
-        self.imp().open_callback.replace(Some(Rc::new(callback)));
-    }
-
-    /// Clears the callback called when the user opens the media.
-    pub(crate) fn clear_on_open_callback(&self) {
-        self.imp().open_callback.replace(None);
-    }
-
-    /// Builds the viewer item of the media of this tile.
-    ///
-    /// The file is taken from the loader, which tracks the file updates, so
-    /// that it is more recent than the snapshot of the message content.
-    pub(crate) fn viewer_item(&self) -> Option<ViewerItem> {
-        let imp = self.imp();
-
-        Some(ViewerItem::Video {
-            file: imp.loader.file()?,
-            placeholder: imp.thumbnail.preview_texture(),
-            is_animation: imp.is_animation.get(),
-            file_name: imp.file_name.borrow().clone(),
-            mime_type: imp.mime_type.borrow().clone(),
-        })
-    }
-
-    /// Invokes the callback that opens the media viewer.
-    fn open_viewer(&self) {
-        let Some(callback) = self.imp().open_callback.borrow().clone() else {
-            return;
-        };
-        callback();
-    }
-}
-
-/// Formats a duration in seconds as `h:mm:ss`, or as `m:ss` if it is shorter
-/// than an hour.
-fn format_duration(time: i64) -> String {
-    let seconds = time % 60;
-    let minutes = (time % (60 * 60)) / 60;
-    let hours = time / (60 * 60);
-
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
     }
 }

@@ -27,7 +27,7 @@ mod imp {
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
-        pub(super) photo_tile: TemplateChild<ui::MediaPhotoTile>,
+        pub(super) media_tile: TemplateChild<ui::MediaTile>,
     }
 
     #[glib::object_subclass]
@@ -145,11 +145,11 @@ impl MessagePhoto {
     fn update_photo(&self, message: &model::Message) {
         if let tdlib::enums::MessageContent::MessagePhoto(data) = message.content().0 {
             let session = message.chat_().session_();
-            let photo_tile = &*self.imp().photo_tile;
+            let media_tile = &*self.imp().media_tile;
             let chat = message.chat_();
             let message_id = message.id();
-            let tile_weak = photo_tile.downgrade();
-            photo_tile.set_on_open_callback(move || {
+            let tile_weak = media_tile.downgrade();
+            media_tile.set_on_open_callback(move || {
                 let Some(tile) = tile_weak.upgrade() else {
                     return;
                 };
@@ -158,9 +158,9 @@ impl MessagePhoto {
                 };
                 MediaViewer::present(&tile, &chat, vec![ViewerEntry { item, message_id }], 0);
             });
-            photo_tile.set_fit_mode(true);
-            photo_tile.set_photo(&session, &data.photo);
-            photo_tile.set_has_spoiler(data.has_spoiler);
+            media_tile.set_fit_mode(true);
+            media_tile.set_photo(&session, &data.photo);
+            media_tile.set_has_spoiler(data.has_spoiler);
         }
     }
 }

@@ -84,7 +84,7 @@ impl ViewerItem {
     /// The file is taken from the message content, which is a snapshot of
     /// the file state at the time the message was received. The tiles of a
     /// message track the file updates themselves, so they can provide a
-    /// more recent state (see `MediaVideoTile::viewer_item`).
+    /// more recent state (see `MediaTile::viewer_item`).
     ///
     /// Returns `None` for messages without viewable media content.
     pub(crate) fn from_message(message: &model::Message) -> Option<Self> {

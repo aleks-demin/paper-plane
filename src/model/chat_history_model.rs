@@ -840,7 +840,7 @@ impl ChatHistoryModel {
     /// Integrates a message into its media album before it is inserted into
     /// the list.
     ///
-    /// Photos, videos and animations that were sent together as an album
+    /// Photos and videos that were sent together as an album
     /// share the same non-zero `media_album_id`. Such messages don't get
     /// individual rows: the first member of an album that is seen becomes its
     /// *representative* and its row displays the whole album, and every
@@ -859,9 +859,7 @@ impl ChatHistoryModel {
         let album_id = message.media_album_id();
         let is_groupable = matches!(
             message.content().0,
-            MessageContent::MessagePhoto(_)
-                | MessageContent::MessageVideo(_)
-                | MessageContent::MessageAnimation(_)
+            MessageContent::MessagePhoto(_) | MessageContent::MessageVideo(_)
         );
 
         if album_id == 0 || !is_groupable {
