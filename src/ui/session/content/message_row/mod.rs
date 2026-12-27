@@ -625,13 +625,9 @@ impl Row {
 
     fn can_edit_message(&self) -> bool {
         if let Some(message) = self.message().downcast_ref::<model::Message>() {
-            let is_text_message = matches!(
-                message.content().0,
-                tdlib::enums::MessageContent::MessageText(_)
-            );
-
-            // TODO: Support more message types in the future
-            is_text_message && message.can_be_edited() && message.chat_().can_send_messages()
+            message.edit_kind().is_some()
+                && message.can_be_edited()
+                && message.chat_().can_send_messages()
         } else {
             false
         }

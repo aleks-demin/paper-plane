@@ -48,6 +48,13 @@ impl MessageSender {
     }
 }
 
+/// The part of a message that can currently be edited in the message entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MessageEditKind {
+    Text,
+    Caption,
+}
+
 mod imp {
     use super::*;
 
@@ -179,6 +186,48 @@ impl Message {
     /// The media album this message represents in the chat history, if any.
     pub(crate) fn media_album(&self) -> Option<model::MediaAlbum> {
         self.imp().album.upgrade()
+    }
+
+    /// Returns what part of this message can be edited, if any.
+    pub(crate) fn edit_kind(&self) -> Option<MessageEditKind> {
+        use tdlib::enums::MessageContent::*;
+
+        match self.content().0 {
+            MessageText(_) => Some(MessageEditKind::Text),
+            MessageAnimation(_) | MessageAudio(_) | MessageDocument(_) | MessagePhoto(_)
+            | MessageVideo(_) | MessageVoiceNote(_) => Some(MessageEditKind::Caption),
+            _ => None,
+        }
+    }
+
+    /// Returns the text that can be edited: the message text or its caption.
+    pub(crate) fn editable_text(&self) -> Option<tdlib::types::FormattedText> {
+        use tdlib::enums::MessageContent::*;
+
+        let content = self.content();
+        match &content.0 {
+            MessageText(data) => Some(data.text.clone()),
+            MessageAnimation(data) => Some(data.caption.clone()),
+            MessageAudio(data) => Some(data.caption.clone()),
+            MessageDocument(data) => Some(data.caption.clone()),
+            MessagePhoto(data) => Some(data.caption.clone()),
+            MessageVideo(data) => Some(data.caption.clone()),
+            MessageVoiceNote(data) => Some(data.caption.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether the caption of this message is currently shown above the media.
+    pub(crate) fn show_caption_above_media(&self) -> bool {
+        use tdlib::enums::MessageContent::*;
+
+        let content = self.content();
+        match &content.0 {
+            MessageAnimation(data) => data.show_caption_above_media,
+            MessagePhoto(data) => data.show_caption_above_media,
+            MessageVideo(data) => data.show_caption_above_media,
+            _ => false,
+        }
     }
 
     /// Sets this message as the representative of the given media album, or

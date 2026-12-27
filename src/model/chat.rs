@@ -737,6 +737,125 @@ impl Chat {
         })
     }
 
+    /// Returns the message holding the editable caption of the given media
+    /// album message.
+    async fn media_album_caption_message(
+        &self,
+        message: &model::Message,
+    ) -> Option<model::Message> {
+        if let Some(album) = message.media_album() {
+            if let Some(target) = album.caption_message() {
+                return Some(target);
+            }
+        }
+
+        let album_id = message.media_album_id();
+        if album_id == 0 {
+            return Some(message.clone());
+        }
+
+        match self.get_chat_history(message.id(), -10, 20, false).await {
+            Ok(messages) => {
+                let mut members: Vec<model::Message> = messages
+                    .into_iter()
+                    .filter(|member| {
+                        member.media_album_id() == album_id
+                            && member.edit_kind() == Some(model::MessageEditKind::Caption)
+                    })
+                    .collect();
+                members.sort_by_key(|member| member.id());
+
+                model::MediaAlbum::select_caption_message(&members)
+                    .cloned()
+                    .or_else(|| Some(message.clone()))
+            }
+            Err(e) => {
+                log::warn!("Error fetching media album messages: {e:?}");
+                Some(message.clone())
+            }
+        }
+    }
+
+    /// Returns the newest outgoing message of this chat that can still be
+    /// edited by the current user, if any.
+    pub(crate) async fn latest_editable_message(&self) -> Option<model::Message> {
+        const PAGE_SIZE: i32 = 20;
+        const MAX_PAGES: usize = 5;
+
+        let client_id = self.session_().client_().id();
+        let me_id = self.session_().me_().id();
+        let sender_id =
+            tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser { user_id: me_id });
+
+        let mut from_message_id = 0;
+        for _ in 0..MAX_PAGES {
+            let result = tdlib::functions::search_chat_messages(
+                self.id(),
+                None,
+                String::new(),
+                Some(sender_id.clone()),
+                from_message_id,
+                0,
+                PAGE_SIZE,
+                Some(tdlib::enums::SearchMessagesFilter::Empty),
+                client_id,
+            )
+            .await;
+
+            let data = match result {
+                Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(data)) => data,
+                Err(e) => {
+                    log::warn!("Error searching for the latest editable message: {e:?}");
+                    return None;
+                }
+            };
+
+            for td_message in data.messages {
+                let message = self.insert_message(td_message);
+                if message.edit_kind().is_none() {
+                    continue;
+                }
+
+                let target = if message.media_album_id() != 0 {
+                    self.media_album_caption_message(&message).await
+                } else {
+                    Some(message)
+                };
+                let Some(target) = target else {
+                    return None;
+                };
+
+                // This is the latest editable outgoing message. If it cannot be
+                // edited, older messages cannot be edited either, so stop here.
+                return match tdlib::functions::get_message_properties(
+                    self.id(),
+                    target.id(),
+                    client_id,
+                )
+                .await
+                {
+                    Ok(tdlib::enums::MessageProperties::MessageProperties(properties))
+                        if properties.can_be_edited =>
+                    {
+                        Some(target)
+                    }
+                    Ok(_) => None,
+                    Err(e) => {
+                        log::warn!("Error getting message properties: {e:?}");
+                        None
+                    }
+                };
+            }
+
+            if data.next_from_message_id == 0 {
+                break;
+            }
+            from_message_id = data.next_from_message_id;
+        }
+
+        None
+    }
+
     pub(crate) async fn mark_as_read(&self) -> Result<(), tdlib::types::Error> {
         if let Some(message) = self.last_message() {
             tdlib::functions::view_messages(

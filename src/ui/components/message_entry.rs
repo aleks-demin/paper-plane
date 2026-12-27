@@ -52,6 +52,7 @@ mod imp {
                 vec![
                     Signal::builder("activate").build(),
                     Signal::builder("paste-clipboard").build(),
+                    Signal::builder("edit-last-message").build(),
                     Signal::builder("emoji-button-press")
                         .param_types([gtk::Image::static_type()])
                         .build(),
@@ -118,7 +119,17 @@ mod imp {
                 #[upgrade_or]
                 glib::Propagation::Proceed,
                 move |_, key, _, modifier| {
-                    if !modifier.contains(gdk::ModifierType::CONTROL_MASK)
+                    let has_modifier = modifier.contains(gdk::ModifierType::CONTROL_MASK)
+                        || modifier.contains(gdk::ModifierType::SHIFT_MASK)
+                        || modifier.contains(gdk::ModifierType::ALT_MASK);
+
+                    if !has_modifier
+                        && (key == gdk::Key::Up || key == gdk::Key::KP_Up)
+                        && obj.formatted_text().is_none()
+                    {
+                        obj.emit_by_name::<()>("edit-last-message", &[]);
+                        glib::Propagation::Stop
+                    } else if !modifier.contains(gdk::ModifierType::CONTROL_MASK)
                         && !modifier.contains(gdk::ModifierType::SHIFT_MASK)
                         && (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
                     {
@@ -279,6 +290,23 @@ impl MessageEntry {
 
     pub(crate) fn connect_activate<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
         self.connect_local("activate", true, move |values| {
+            let obj = values[0].get::<Self>().unwrap();
+            f(&obj);
+
+            None
+        })
+    }
+
+    pub(crate) fn place_cursor_at_end(&self) {
+        let buffer = self.imp().text_view.buffer();
+        buffer.place_cursor(&buffer.end_iter());
+    }
+
+    pub(crate) fn connect_edit_last_message<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("edit-last-message", true, move |values| {
             let obj = values[0].get::<Self>().unwrap();
             f(&obj);
 

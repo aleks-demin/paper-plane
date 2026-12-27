@@ -187,35 +187,41 @@ impl MediaAlbum {
         }
     }
 
+    /// Selects the message holding the album's caption from messages ordered
+    /// from the oldest to the newest.
+    ///
+    /// This is the last message with a non-empty caption, matching the caption
+    /// displayed for the album. If the album has no caption, the representative
+    /// (oldest message) is used.
+    pub(crate) fn select_caption_message(messages: &[model::Message]) -> Option<&model::Message> {
+        messages
+            .iter()
+            .rev()
+            .find(|message| {
+                message
+                    .editable_text()
+                    .is_some_and(|caption| !caption.text.is_empty())
+            })
+            .or_else(|| messages.first())
+    }
+
+    /// The message of this album whose caption should be edited.
+    pub(crate) fn caption_message(&self) -> Option<model::Message> {
+        let messages = self.messages();
+        Self::select_caption_message(&messages).cloned()
+    }
+
     /// The caption to show for this album.
     ///
     /// Telegram's official clients display the caption of the last message of
     /// the album that has one.
     pub(crate) fn caption(&self) -> RichText {
-        let store = self.store();
-        let n = store.n_items();
-
-        // Iterate in reverse so that the LAST non-empty caption is returned.
-        for i in (0..n).rev() {
-            if let Some(message) = store
-                .item(i)
-                .and_then(|o| o.downcast::<model::Message>().ok())
-            {
-                let content = message.content();
-                let formatted_text = match &content.0 {
-                    tdlib::enums::MessageContent::MessagePhoto(data) => Some(&data.caption),
-                    tdlib::enums::MessageContent::MessageVideo(data) => Some(&data.caption),
-                    _ => None,
-                };
-
-                if let Some(formatted_text) = formatted_text {
-                    if !formatted_text.text.is_empty() {
-                        return rich_text::parse(formatted_text);
-                    }
-                }
-            }
+        match self
+            .caption_message()
+            .and_then(|message| message.editable_text())
+        {
+            Some(caption) if !caption.text.is_empty() => rich_text::parse(&caption),
+            _ => RichText::default(),
         }
-
-        RichText::default()
     }
 }

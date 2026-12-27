@@ -44,7 +44,7 @@ enum ChatActionBarState {
     #[default]
     Composing,
     Replying(i64),
-    Editing(i64),
+    Editing(i64, model::MessageEditKind, bool),
 }
 
 impl ChatActionBarState {
@@ -136,7 +136,7 @@ mod imp {
                 "chat-action-bar.send-message",
                 None,
                 |widget, _, _| async move {
-                    if let ChatActionBarState::Editing(_) = widget.imp().state.get() {
+                    if let ChatActionBarState::Editing(..) = widget.imp().state.get() {
                         widget.edit_message().await;
                     } else {
                         widget.send_text_message().await;
@@ -298,6 +298,14 @@ mod imp {
                 }
             ));
 
+            self.message_entry.connect_edit_last_message(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.edit_last_message();
+                }
+            ));
+
             obj.create_signal_groups();
         }
 
@@ -389,7 +397,7 @@ impl ChatActionBar {
     fn cancel_action(&self) {
         use ChatActionBarState::*;
 
-        if let Editing(_) = self.imp().state.get() {
+        if let Editing(..) = self.imp().state.get() {
             // If we were editing, go back to the previous state by loading the
             // draft message if we have one, otherwise just reset everything
             // and go back to the "Composing" state.
@@ -411,13 +419,13 @@ impl ChatActionBar {
         }
 
         // If we were editing, reset the message entry
-        if let ChatActionBarState::Editing(_) = imp.state.get() {
+        if let ChatActionBarState::Editing(..) = imp.state.get() {
             self.imp().message_entry.set_formatted_text(None);
         }
 
         // If the new state is "Editing", save the current
         // message composition state as draft message first
-        if let ChatActionBarState::Editing(_) = state {
+        if let ChatActionBarState::Editing(..) = state {
             if let Some(chat) = self.chat() {
                 self.spawn_save_draft(&chat);
             }
@@ -428,7 +436,7 @@ impl ChatActionBar {
         self.update_top_bar();
         self.update_send_button();
 
-        if let ChatActionBarState::Editing(message_id) = state {
+        if let ChatActionBarState::Editing(message_id, ..) = state {
             self.load_message_to_edit(message_id);
         }
     }
@@ -466,7 +474,7 @@ impl ChatActionBar {
                     .set_icon_name(Some("mail-reply-sender-symbolic"));
                 imp.top_bar_revealer.set_reveal_child(true);
             }
-            Editing(message_id) => {
+            Editing(message_id, ..) => {
                 // TODO: Use TDLib to retrieve the message if we don't have it locally
                 if let Some(message) = self.chat().and_then(|c| c.message(message_id)) {
                     imp.top_bar_title_label
@@ -493,7 +501,7 @@ impl ChatActionBar {
         let imp = self.imp();
 
         match imp.state.get() {
-            Editing(_) => {
+            Editing(..) => {
                 imp.send_message_button.set_icon_name("done-symbolic");
             }
             _ => {
@@ -507,38 +515,39 @@ impl ChatActionBar {
             let client_id = chat.session_().client_().id();
 
             if let Some(message) = chat.message(id) {
-                match message.content().0 {
-                    tdlib::enums::MessageContent::MessageText(data) => {
-                        utils::spawn(clone!(
-                            #[weak(rename_to = obj)]
-                            self,
-                            async move {
-                                match tdlib::functions::get_markdown_text(data.text, client_id)
-                                    .await
+                let Some(editable_text) = message.editable_text() else {
+                    log::warn!("Message {id} cannot be edited");
+                    return;
+                };
+
+                utils::spawn(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    async move {
+                        match tdlib::functions::get_markdown_text(editable_text, client_id).await {
+                            Ok(tdlib::enums::FormattedText::FormattedText(markdown_text)) => {
+                                // Ignore the result if the chat or state changed while
+                                // the text was being fetched.
+                                if obj.chat().as_ref() == Some(&chat)
+                                    && matches!(
+                                        obj.imp().state.get(),
+                                        ChatActionBarState::Editing(message_id, ..)
+                                            if message_id == id
+                                    )
                                 {
-                                    Ok(tdlib::enums::FormattedText::FormattedText(
-                                        markdown_text,
-                                    )) => {
-                                        // Ignore the result if the chat or state changed while
-                                        // the text was being fetched.
-                                        if obj.chat().as_ref() == Some(&chat)
-                                            && obj.imp().state.get()
-                                                == ChatActionBarState::Editing(id)
-                                        {
-                                            obj.imp().message_entry.set_formatted_text(Some(
-                                                model::BoxedFormattedText(markdown_text),
-                                            ));
-                                        }
-                                    }
-                                    Err(e) => {
-                                        log::warn!("Failed to get markdown text: {:?}", e);
-                                    }
+                                    obj.imp().message_entry.set_formatted_text(Some(
+                                        model::BoxedFormattedText(markdown_text),
+                                    ));
+                                    obj.imp().message_entry.grab_focus();
+                                    obj.imp().message_entry.place_cursor_at_end();
                                 }
                             }
-                        ));
+                            Err(e) => {
+                                log::warn!("Failed to get markdown text: {:?}", e);
+                            }
+                        }
                     }
-                    _ => unimplemented!(),
-                }
+                ));
             }
         }
     }
@@ -735,19 +744,79 @@ impl ChatActionBar {
         Some(destination_path)
     }
 
+    fn edit_last_message(&self) {
+        if self.imp().state.get() != ChatActionBarState::Composing {
+            return;
+        }
+
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        if !chat.can_send_messages() {
+            return;
+        }
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            chat,
+            async move {
+                let Some(message) = chat.latest_editable_message().await else {
+                    return;
+                };
+
+                // Ignore the result if the chat, state or message entry changed
+                // while the message was being looked up.
+                if obj.chat().as_ref() != Some(&chat)
+                    || obj.imp().state.get() != ChatActionBarState::Composing
+                    || obj.imp().message_entry.formatted_text().is_some()
+                {
+                    return;
+                }
+
+                obj.edit_message_id(message.id());
+            }
+        ));
+    }
+
     async fn edit_message(&self) {
         if let Some(chat) = self.chat() {
-            if let ChatActionBarState::Editing(message_id) = self.imp().state.get() {
-                if let Some(message) = self.compose_text_message().await {
+            if let ChatActionBarState::Editing(message_id, edit_kind, show_caption_above_media) =
+                self.imp().state.get()
+            {
+                if let Some(input_content) = self.compose_text_message().await {
                     let client_id = chat.session_().client_().id();
                     let chat_id = chat.id();
 
-                    let result = tdlib::functions::edit_message_text(
-                        chat_id, message_id, message, client_id,
-                    )
-                    .await;
+                    let result = match edit_kind {
+                        model::MessageEditKind::Text => {
+                            tdlib::functions::edit_message_text(
+                                chat_id,
+                                message_id,
+                                input_content,
+                                client_id,
+                            )
+                            .await
+                        }
+                        model::MessageEditKind::Caption => {
+                            let tdlib::enums::InputMessageContent::InputMessageText(data) =
+                                input_content
+                            else {
+                                unreachable!();
+                            };
+                            tdlib::functions::edit_message_caption(
+                                chat_id,
+                                message_id,
+                                Some(data.text),
+                                show_caption_above_media,
+                                client_id,
+                            )
+                            .await
+                        }
+                    };
                     if let Err(e) = result {
-                        log::warn!("Error editing a text message: {:?}", e);
+                        log::warn!("Error editing a message: {:?}", e);
                     }
 
                     self.cancel_action();
@@ -1087,7 +1156,28 @@ impl ChatActionBar {
     }
 
     pub(crate) fn edit_message_id(&self, id: MessageId) {
-        self.set_state(ChatActionBarState::Editing(id));
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let Some(message) = chat.message(id) else {
+            return;
+        };
+
+        // If the message is the representative of a media album, edit the
+        // album member that actually holds the displayed caption.
+        let target = message
+            .media_album()
+            .and_then(|album| album.caption_message())
+            .unwrap_or(message);
+        let Some(edit_kind) = target.edit_kind() else {
+            return;
+        };
+
+        self.set_state(ChatActionBarState::Editing(
+            target.id(),
+            edit_kind,
+            target.show_caption_above_media(),
+        ));
     }
 
     fn update_stack_page(&self) {

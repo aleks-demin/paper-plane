@@ -165,7 +165,8 @@ impl MessageAnimation {
             return;
         };
 
-        let tile = match imp.animation_tile.borrow().clone() {
+        let existing_tile = imp.animation_tile.borrow().clone();
+        let tile = match existing_tile {
             Some(tile) => tile,
             None => {
                 let tile = ui::AnimationTile::default();
