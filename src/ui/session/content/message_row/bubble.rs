@@ -94,6 +94,13 @@ mod imp {
             }
         }
 
+        fn constructed(&self) {
+            self.parent_constructed();
+
+            self.message_caption
+                .set_indicators(Some(self.indicators.clone()));
+        }
+
         fn dispose(&self) {
             utils::unparent_children(&*self.obj());
         }
@@ -145,6 +152,10 @@ impl MessageBubble {
     pub(crate) fn set_type_class(&self, class: Option<&str>) {
         let imp = self.imp();
 
+        if imp.type_class.borrow().as_deref() == class {
+            return;
+        }
+
         if let Some(old_class) = imp.type_class.take() {
             self.remove_css_class(&old_class);
         }
@@ -153,10 +164,15 @@ impl MessageBubble {
             self.add_css_class(class);
             imp.type_class.replace(Some(class.into()));
         }
+        imp.indicators.invalidate_preferred_size();
     }
 
     pub(crate) fn set_sponsored_accent_class(&self, class: Option<&str>) {
         let imp = self.imp();
+
+        if imp.sponsored_accent_class.borrow().as_deref() == class {
+            return;
+        }
 
         if let Some(old_class) = imp.sponsored_accent_class.take() {
             self.remove_css_class(&old_class);
@@ -210,7 +226,6 @@ impl MessageBubble {
         imp.indicators.clear();
         imp.reactions.clear();
         imp.suffix_stack.set_visible(false);
-        self.update_indicators_position();
     }
 
     pub(crate) fn update_from_message(&self, message: &model::Message, force_hide_sender: bool) {
@@ -336,18 +351,23 @@ impl MessageBubble {
         let imp = self.imp();
 
         if rich_text.is_empty() {
-            imp.message_caption.set_rich_text(RichText::default());
-            imp.message_caption.set_visible(false);
-
-            self.remove_css_class("with-label");
+            if self.has_css_class("with-label") {
+                self.remove_css_class("with-label");
+                imp.indicators.invalidate_preferred_size();
+            }
+            if imp.message_caption.is_visible() {
+                imp.message_caption.set_visible(false);
+            }
         } else {
+            if !self.has_css_class("with-label") {
+                self.add_css_class("with-label");
+                imp.indicators.invalidate_preferred_size();
+            }
             imp.message_caption.set_rich_text(rich_text);
-            imp.message_caption.set_visible(true);
-
-            self.add_css_class("with-label");
+            if !imp.message_caption.is_visible() {
+                imp.message_caption.set_visible(true);
+            }
         }
-
-        self.update_indicators_position();
     }
 
     pub(crate) fn add_message_caption_class(&self, class: &str) {
@@ -372,19 +392,6 @@ impl MessageBubble {
 
         imp.sender_label.add_css_class(color_class);
         imp.sender_color_class.replace(Some(color_class.into()));
-    }
-
-    fn update_indicators_position(&self) {
-        let imp = self.imp();
-
-        if imp.message_caption.is_empty() && imp.message_caption.indicators().is_some() {
-            imp.message_caption.set_indicators(None);
-            imp.overlay.add_overlay(&*imp.indicators);
-        } else if !imp.message_caption.is_empty() && imp.message_caption.indicators().is_none() {
-            imp.overlay.remove_overlay(&*imp.indicators);
-            imp.message_caption
-                .set_indicators(Some(imp.indicators.clone()));
-        }
     }
 }
 

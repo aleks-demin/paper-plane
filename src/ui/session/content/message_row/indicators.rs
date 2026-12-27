@@ -1,4 +1,5 @@
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use gettextrs::gettext;
@@ -9,6 +10,23 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
+use crate::ui;
+
+const PREFERRED_SIZE_CACHE_LIMIT: usize = 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PreferredSizeKey {
+    message_info: String,
+    reply_count: Option<String>,
+    sending_icon: Option<String>,
+    pill: bool,
+    scale_factor: i32,
+}
+
+thread_local! {
+    static PREFERRED_SIZE_CACHE: RefCell<HashMap<PreferredSizeKey, (i32, i32)>> =
+        RefCell::new(HashMap::new());
+}
 
 mod imp {
     use super::*;
@@ -17,6 +35,7 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/indicators.ui")]
     pub(crate) struct MessageIndicators {
         pub(super) message: glib::WeakRef<glib::Object>,
+        pub(super) cached_preferred_size: Cell<Option<(i32, i32)>>,
         pub(super) message_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) interaction_info_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
@@ -77,7 +96,15 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
 
-            self.obj().create_signal_groups();
+            let obj = self.obj();
+            obj.create_signal_groups();
+            obj.connect_scale_factor_notify(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.invalidate_preferred_size();
+                }
+            ));
         }
 
         fn dispose(&self) {
@@ -148,9 +175,77 @@ impl MessageIndicators {
         self.imp().message.upgrade()
     }
 
+    /// Returns the preferred size of the indicators, measuring it only when
+    /// this exact displayed state has not been measured before.
+    pub(crate) fn cached_preferred_size(&self) -> (i32, i32) {
+        let imp = self.imp();
+        if let Some(size) = imp.cached_preferred_size.get() {
+            return size;
+        }
+
+        let key = self.preferred_size_key();
+        if let Some(size) = PREFERRED_SIZE_CACHE.with(|cache| cache.borrow().get(&key).copied()) {
+            imp.cached_preferred_size.set(Some(size));
+            return size;
+        }
+
+        let size = {
+            let (_, size) = self.preferred_size();
+            (size.width(), size.height())
+        };
+        imp.cached_preferred_size.set(Some(size));
+
+        PREFERRED_SIZE_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() >= PREFERRED_SIZE_CACHE_LIMIT {
+                cache.clear();
+            }
+            cache.insert(key, size);
+        });
+
+        size
+    }
+
+    fn preferred_size_key(&self) -> PreferredSizeKey {
+        let imp = self.imp();
+        let pill = self
+            .ancestor(ui::MessageBubble::static_type())
+            .and_downcast::<ui::MessageBubble>()
+            .map(|bubble| {
+                bubble.has_css_class("location")
+                    || bubble.has_css_class("sticker")
+                    || (bubble.has_css_class("media") && !bubble.has_css_class("with-label"))
+            })
+            .unwrap_or(false);
+
+        PreferredSizeKey {
+            message_info: imp.message_info_label.text().to_string(),
+            reply_count: imp
+                .reply_count_box
+                .is_visible()
+                .then(|| imp.reply_count_label.text().to_string()),
+            sending_icon: imp
+                .sending_state_icon
+                .is_visible()
+                .then(|| {
+                    imp.sending_state_icon
+                        .icon_name()
+                        .map(|icon_name| icon_name.to_string())
+                })
+                .flatten(),
+            pill,
+            scale_factor: self.scale_factor(),
+        }
+    }
+
+    pub(crate) fn invalidate_preferred_size(&self) {
+        self.imp().cached_preferred_size.set(None);
+    }
+
     pub(crate) fn clear(&self) {
         let imp = self.imp();
 
+        self.invalidate_preferred_size();
         imp.message.set(None);
         imp.message_signal_group.get().unwrap().set_target(None::<&model::Message>);
         imp.interaction_info_signal_group
@@ -201,8 +296,6 @@ impl MessageIndicators {
     }
 
     fn update_reply_count(&self) {
-        let imp = self.imp();
-
         let message = self.message().and_downcast::<model::Message>();
 
         let is_channel_message = message.as_ref()
@@ -211,23 +304,28 @@ impl MessageIndicators {
             })
             .is_some();
 
-        if is_channel_message {
-            imp.reply_count_label.set_label("");
-            imp.reply_count_box.set_visible(false);
+        let reply_count = if is_channel_message {
+            0
         } else {
-            let reply_count = message
+            message
                 .as_ref()
                 .map(model::Message::interaction_info)
                 .map(|interaction_info| interaction_info.reply_count())
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .max(0)
+        };
+        let label = if reply_count > 0 {
+            reply_count.to_string()
+        } else {
+            String::new()
+        };
+        let visible = reply_count > 0;
 
-            if reply_count > 0 {
-                imp.reply_count_label.set_label(&reply_count.to_string());
-                imp.reply_count_box.set_visible(true);
-            } else {
-                imp.reply_count_label.set_label("");
-                imp.reply_count_box.set_visible(false);
-            }
+        let imp = self.imp();
+        if imp.reply_count_label.label() != label || imp.reply_count_box.is_visible() != visible {
+            self.invalidate_preferred_size();
+            imp.reply_count_label.set_label(&label);
+            imp.reply_count_box.set_visible(visible);
         }
     }
 
@@ -253,13 +351,13 @@ impl MessageIndicators {
             });
 
         let imp = self.imp();
-
-        if let Some(icon_name) = icon_name {
-            imp.sending_state_icon.set_icon_name(Some(icon_name));
-            imp.sending_state_icon.set_visible(true);
-        } else {
-            imp.sending_state_icon.set_icon_name(None);
-            imp.sending_state_icon.set_visible(false);
+        let visible = icon_name.is_some();
+        if imp.sending_state_icon.icon_name().as_deref() != icon_name
+            || imp.sending_state_icon.is_visible() != visible
+        {
+            self.invalidate_preferred_size();
+            imp.sending_state_icon.set_icon_name(icon_name);
+            imp.sending_state_icon.set_visible(visible);
         }
     }
 
@@ -289,6 +387,10 @@ impl MessageIndicators {
             unreachable!()
         };
 
-        self.imp().message_info_label.set_label(&label);
+        let imp = self.imp();
+        if imp.message_info_label.label() != label {
+            self.invalidate_preferred_size();
+            imp.message_info_label.set_label(&label);
+        }
     }
 }

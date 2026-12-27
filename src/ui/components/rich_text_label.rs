@@ -98,6 +98,7 @@ mod imp {
         pub(super) base_text: RefCell<String>,
         pub(super) use_markup: Cell<bool>,
         pub(super) indicator: RefCell<Option<(i32, i32)>>,
+        pub(super) has_attributes: Cell<bool>,
         pub(super) blocks: RefCell<Vec<BlockSpan>>,
         pub(super) emojis: RefCell<Vec<EmojiSpan>>,
         pub(super) textures: RefCell<HashMap<i64, gdk::Texture>>,
@@ -243,7 +244,8 @@ impl RichTextLabel {
         self.apply_text();
     }
 
-    pub(crate) fn set_rich_text(&self, rich_text: &RichText) {
+    pub(crate) fn set_rich_text(&self, rich_text: &RichText, indicator: Option<(i32, i32)>) {
+        self.imp().indicator.replace(indicator);
         let flattened = rich_text::flatten(rich_text);
         let emoji_ids: HashSet<i64> = flattened.emoji_spans.iter().map(|span| span.id).collect();
         self.imp()
@@ -260,6 +262,7 @@ impl RichTextLabel {
     }
 
     pub(crate) fn set_preview(&self, preview: &PreviewText) {
+        self.imp().indicator.replace(None);
         self.set_content(
             preview.text.clone(),
             false,
@@ -270,6 +273,7 @@ impl RichTextLabel {
     }
 
     pub(crate) fn set_plain_text(&self, text: Option<&str>) {
+        self.imp().indicator.replace(None);
         self.set_content(
             text.unwrap_or_default().to_string(),
             false,
@@ -288,48 +292,55 @@ impl RichTextLabel {
         emojis: Vec<EmojiSpan>,
     ) {
         let imp = self.imp();
-        imp.base_text.replace(base_text);
-        imp.use_markup.set(use_markup);
-        imp.spans.replace(
-            spans
-                .into_iter()
-                .map(|span| SpanState {
-                    span,
-                    revealed: false,
-                    reveal_progress: 0.0,
-                    reveal_point: (0.0, 0.0),
-                })
-                .collect(),
-        );
-        let has_blocks = !blocks.is_empty();
-        let max_quote_depth = blocks
-            .iter()
-            .filter_map(|span| match span.kind {
-                BlockKind::Quote { depth, .. } => Some(depth),
-                BlockKind::Code => None,
-            })
-            .max()
-            .unwrap_or(0);
-
-        imp.blocks.replace(blocks);
-        imp.emojis.replace(emojis);
-
         let label = self.inner();
-        let (start, end, top, bottom) = if has_blocks {
-            let gutter = BLOCK_GUTTER + max_quote_depth as i32 * BLOCK_NESTED_GUTTER;
-            (
-                gutter,
-                gutter,
-                BLOCK_VERTICAL_MARGIN,
-                BLOCK_VERTICAL_MARGIN,
-            )
-        } else {
-            (0, 0, 0, 0)
-        };
-        label.set_margin_start(start);
-        label.set_margin_end(end);
-        label.set_margin_top(top);
-        label.set_margin_bottom(bottom);
+        let has_blocks;
+        let max_quote_depth;
+
+        {
+            imp.base_text.replace(base_text);
+            imp.use_markup.set(use_markup);
+            imp.spans.replace(
+                spans
+                    .into_iter()
+                    .map(|span| SpanState {
+                        span,
+                        revealed: false,
+                        reveal_progress: 0.0,
+                        reveal_point: (0.0, 0.0),
+                    })
+                    .collect(),
+            );
+            has_blocks = !blocks.is_empty();
+            max_quote_depth = blocks
+                .iter()
+                .filter_map(|span| match span.kind {
+                    BlockKind::Quote { depth, .. } => Some(depth),
+                    BlockKind::Code => None,
+                })
+                .max()
+                .unwrap_or(0);
+
+            imp.blocks.replace(blocks);
+            imp.emojis.replace(emojis);
+        }
+
+        {
+            let (start, end, top, bottom) = if has_blocks {
+                let gutter = BLOCK_GUTTER + max_quote_depth as i32 * BLOCK_NESTED_GUTTER;
+                (
+                    gutter,
+                    gutter,
+                    BLOCK_VERTICAL_MARGIN,
+                    BLOCK_VERTICAL_MARGIN,
+                )
+            } else {
+                (0, 0, 0, 0)
+            };
+            label.set_margin_start(start);
+            label.set_margin_end(end);
+            label.set_margin_top(top);
+            label.set_margin_bottom(bottom);
+        }
 
         let missing_emojis = self.resolve_cached_emojis();
         self.apply_text();
@@ -338,17 +349,24 @@ impl RichTextLabel {
 
     fn apply_text(&self) {
         let imp = self.imp();
-        let mut text = imp.base_text.borrow().clone();
-        if imp.indicator.borrow().is_some() {
-            text.push_str(OBJECT_REPLACEMENT_CHARACTER);
+        let text = {
+            let mut text = imp.base_text.borrow().clone();
+            if imp.indicator.borrow().is_some() {
+                text.push_str(OBJECT_REPLACEMENT_CHARACTER);
+            }
+            text
+        };
+
+        {
+            let label = self.inner();
+            let use_markup = imp.use_markup.get();
+            if use_markup != label.uses_markup() {
+                label.set_use_markup(use_markup);
+            }
+            label.set_label(&text);
         }
 
-        let label = self.inner();
-        label.set_use_markup(imp.use_markup.get());
-        label.set_label(&text);
-
         imp.generation.set(imp.generation.get().wrapping_add(1));
-        self.invalidate_geometry();
         self.rebuild_attributes();
     }
 
@@ -364,14 +382,12 @@ impl RichTextLabel {
             let emojis = imp.emojis.borrow();
             let textures = imp.textures.borrow();
             if emojis.iter().any(|span| textures.contains_key(&span.id)) {
-                let layout = label.layout();
+                // Avoid calling `label.layout()` here: it would force a full
+                // synchronous Pango layout of the label just to get the line
+                // height, which GtkLabel will compute again during measuring.
                 let metrics = label.pango_context().metrics(None, None);
                 let metrics_height = metrics.height().max(1);
-                let em_size = layout
-                    .line(0)
-                    .map(|line| line.extents().1.height())
-                    .filter(|height| *height > 0)
-                    .unwrap_or(metrics_height);
+                let em_size = metrics_height;
                 let ascent = ((em_size as f64 * metrics.ascent() as f64)
                     / metrics_height as f64)
                     .round() as i32;
@@ -396,27 +412,33 @@ impl RichTextLabel {
             }
         }
 
-        if let Some((width, height)) = *imp.indicator.borrow() {
-            if text.ends_with(OBJECT_REPLACEMENT_CHARACTER) {
-                let start = text.len() - OBJECT_REPLACEMENT_CHARACTER.len();
-                let logical_rect = pango::Rectangle::new(
-                    0,
-                    -(height - (height / 4)) * pango::SCALE,
-                    width * pango::SCALE,
-                    height * pango::SCALE,
-                );
-                let mut shape = pango::AttrShape::new(&logical_rect, &logical_rect);
-                shape.set_start_index(start as u32);
-                shape.set_end_index(text.len() as u32);
-                attrs.insert(shape);
-                has_attrs = true;
+        {
+            if let Some((width, height)) = *imp.indicator.borrow() {
+                if text.ends_with(OBJECT_REPLACEMENT_CHARACTER) {
+                    let start = text.len() - OBJECT_REPLACEMENT_CHARACTER.len();
+                    let logical_rect = pango::Rectangle::new(
+                        0,
+                        -(height - (height / 4)) * pango::SCALE,
+                        width * pango::SCALE,
+                        height * pango::SCALE,
+                    );
+                    let mut shape = pango::AttrShape::new(&logical_rect, &logical_rect);
+                    shape.set_start_index(start as u32);
+                    shape.set_end_index(text.len() as u32);
+                    attrs.insert(shape);
+                    has_attrs = true;
+                }
             }
         }
 
-        if has_attrs {
-            label.set_attributes(Some(&attrs));
-        } else {
-            label.set_attributes(None);
+        {
+            if has_attrs {
+                label.set_attributes(Some(&attrs));
+                imp.has_attributes.set(true);
+            } else if imp.has_attributes.get() {
+                label.set_attributes(None);
+                imp.has_attributes.set(false);
+            }
         }
         self.invalidate_geometry();
     }

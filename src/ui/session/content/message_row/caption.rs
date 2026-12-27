@@ -96,9 +96,6 @@ mod imp {
 
         fn dispose(&self) {
             self.label.unparent();
-            if let Some(indicators) = self.indicators.take() {
-                indicators.unparent();
-            }
         }
     }
 
@@ -108,17 +105,12 @@ mod imp {
             let active = self.label.clone().upcast::<gtk::Widget>();
 
             if let Some(indicators) = obj.indicators() {
-                let (_, indicators_size) = indicators.preferred_size();
+                let indicators_size = indicators.cached_preferred_size();
                 let old = self
                     .indicators_size
-                    .replace(Some((indicators_size.width(), indicators_size.height())));
+                    .replace(Some(indicators_size));
 
-                let changed = match old {
-                    Some(old) => {
-                        indicators_size.width() != old.0 || indicators_size.height() != old.1
-                    }
-                    None => true,
-                };
+                let changed = old != Some(indicators_size);
                 if changed {
                     obj.update_label();
                 }
@@ -143,12 +135,8 @@ mod imp {
         }
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
-            let obj = self.obj();
             let active = self.label.clone().upcast::<gtk::Widget>();
             active.allocate(width, height, baseline, None);
-            if let Some(indicators) = obj.indicators() {
-                indicators.allocate(width, height, baseline, None);
-            }
         }
 
         fn request_mode(&self) -> gtk::SizeRequestMode {
@@ -179,19 +167,32 @@ impl MessageCaption {
                 && widget_direction == gtk::TextDirection::Rtl
     }
 
+    fn indicator_for_text(&self, rich_text: &RichText) -> Option<(i32, i32)> {
+        if rich_text.is_empty() {
+            return None;
+        }
+        let text_direction = pango::find_base_dir(&rich_text.plain_text);
+        let widget_direction = self.direction();
+        let is_opposite = (text_direction == pango::Direction::Rtl
+            && widget_direction == gtk::TextDirection::Ltr)
+            || (text_direction == pango::Direction::Ltr
+                && widget_direction == gtk::TextDirection::Rtl);
+        if is_opposite {
+            return None;
+        }
+
+        self.imp().indicators.borrow().as_ref().map(|indicators| {
+            let indicators_size = indicators.cached_preferred_size();
+            (
+                indicators_size.0 + INDICATORS_SPACING,
+                indicators_size.1,
+            )
+        })
+    }
+
     fn update_label(&self) {
         let imp = self.imp();
-        let indicator = imp.indicators.borrow().clone().and_then(|indicators| {
-            if self.is_opposite_text_direction() {
-                None
-            } else {
-                let (_, indicators_size) = indicators.preferred_size();
-                Some((
-                    indicators_size.width() + INDICATORS_SPACING,
-                    indicators_size.height(),
-                ))
-            }
-        });
+        let indicator = self.indicator_for_text(&imp.rich_text.borrow());
         imp.label.set_indicator(indicator);
     }
 
@@ -203,9 +204,10 @@ impl MessageCaption {
             return;
         }
 
+        let indicator = self.indicator_for_text(&rich_text);
         imp.rich_text.replace(rich_text);
-        imp.label.set_rich_text(&imp.rich_text.borrow());
-        self.update_label();
+        imp.label
+            .set_rich_text(&imp.rich_text.borrow(), indicator);
 
         self.notify("rich-text");
     }
@@ -249,14 +251,6 @@ impl MessageCaption {
         let imp = self.imp();
         let old = imp.indicators.replace(indicators);
         if old != *imp.indicators.borrow() {
-            if let Some(old) = old {
-                old.unparent();
-            }
-
-            if let Some(indicators) = imp.indicators.borrow().as_ref() {
-                indicators.set_parent(self);
-            }
-
             self.update_label();
             self.notify("indicators");
         }

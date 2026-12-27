@@ -26,6 +26,16 @@ template $PaplMessageBubble {
           vhomogeneous: false;
           interpolate-size: false;
         }
+
+        Stack suffix_stack {
+          hhomogeneous: false;
+          vhomogeneous: false;
+          interpolate-size: false;
+        }
+
+        $PaplMessageCaption message_caption {
+          visible: false;
+        }
       }
 
       [overlay]
@@ -33,16 +43,6 @@ template $PaplMessageBubble {
           halign: end;
           valign: end;
       }
-    }
-
-    Stack suffix_stack {
-      hhomogeneous: false;
-      vhomogeneous: false;
-      interpolate-size: false;
-    }
-
-    $PaplMessageCaption message_caption {
-      visible: false;
     }
 
     $PaplMessageReactions reactions {
