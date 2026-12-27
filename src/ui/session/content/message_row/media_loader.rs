@@ -136,6 +136,24 @@ impl MediaLoader {
         }
     }
 
+    /// Clears the bound file, resetting all state.
+    ///
+    /// Used when a tile is recycled for another media item. Ongoing downloads
+    /// are owned by the media manager and are not canceled, since another tile
+    /// may still display the same file.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+
+        imp.session.set(None);
+        imp.file_id.set(0);
+        imp.size.set(0);
+        imp.is_auto.set(false);
+        imp.auto_download_pending.set(false);
+        *imp.path.borrow_mut() = None;
+        *imp.file.borrow_mut() = None;
+        self.set_status(FileStatus::CanBeDownloaded);
+    }
+
     /// Starts the download of the bound file, if it should be downloaded
     /// automatically and the download has not been started yet.
     ///

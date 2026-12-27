@@ -22,7 +22,7 @@ use crate::utils;
 const CROSSFADE_DURATION: u32 = 500;
 
 /// The kind of media currently shown by a tile.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum MediaKind {
     #[default]
     Photo,
@@ -44,6 +44,8 @@ mod imp {
         pub(super) fit_mode: Cell<bool>,
         /// The kind of media currently shown by this tile.
         pub(super) kind: Cell<MediaKind>,
+        /// Whether the tile is currently bound to a media item.
+        pub(super) bound: Cell<bool>,
         pub(super) overlay: gtk::Overlay,
         pub(super) spoiler_overlay: OnceCell<BlurOverlay>,
         pub(super) picture: super::super::MediaPicture,
@@ -209,6 +211,10 @@ mod imp {
                 obj.try_show_thumbnail();
             }
         }
+
+        fn unmap(&self) {
+            self.parent_unmap();
+        }
     }
 }
 
@@ -268,6 +274,43 @@ impl MediaTile {
         imp.thumbnail.set_fit_mode(fit_mode);
     }
 
+    /// Unbinds the current media from this tile, resetting all state so that
+    /// the tile can be hidden and reused for another item.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+
+        imp.bound.set(false);
+        self.clear_on_open_callback();
+        self.disconnect_click_handler();
+
+        imp.image_generation.set(imp.image_generation.get() + 1);
+        imp.image_loading.set(false);
+        if let Some(animation) = imp.thumbnail_fade_animation.get() {
+            animation.pause();
+        }
+
+        self.set_fit_mode(false);
+        self.set_has_spoiler(false);
+        imp.thumbnail.clear();
+        imp.picture.set_paintable(gdk::Paintable::NONE);
+        imp.picture.set_backdrop(None::<&gdk::Paintable>);
+        imp.picture.set_blurred(false);
+        imp.picture.set_aspect_ratio(1.0);
+
+        imp.photo.borrow_mut().take();
+        imp.file_name.borrow_mut().clear();
+        imp.mime_type.borrow_mut().clear();
+        imp.video_duration_secs.set(0);
+        imp.aspect_ratio.set(1.0);
+        self.notify("aspect-ratio");
+
+        imp.indicator.set_label("");
+        imp.indicator.set_visible(false);
+        imp.download_button.set_visible(false);
+
+        imp.loader.unbind();
+    }
+
     /// Sets whether the media of this tile must be hidden under a spoiler
     /// overlay.
     pub(crate) fn set_has_spoiler(&self, has_spoiler: bool) {
@@ -290,8 +333,14 @@ impl MediaTile {
     ) {
         let imp = self.imp();
 
+        imp.bound.set(true);
         imp.kind.set(MediaKind::Photo);
         *imp.photo.borrow_mut() = Some(photo.clone());
+        imp.file_name.borrow_mut().clear();
+        imp.mime_type.borrow_mut().clear();
+        imp.video_duration_secs.set(0);
+        imp.indicator.set_label("");
+        imp.indicator.set_visible(false);
 
         imp.thumbnail.bump_generation();
         self.update_photo_size_with_session(session);
@@ -305,7 +354,9 @@ impl MediaTile {
     ) {
         let imp = self.imp();
 
+        imp.bound.set(true);
         imp.kind.set(MediaKind::Video);
+        imp.photo.borrow_mut().take();
         imp.file_name.replace(video.file_name.clone());
         imp.mime_type.replace(video.mime_type.clone());
         imp.video_duration_secs.set(video.duration as i64);
@@ -390,6 +441,11 @@ impl MediaTile {
     /// Updates the widgets according to the status of the loader.
     fn update_status(&self) {
         let imp = self.imp();
+
+        if !imp.bound.get() {
+            return;
+        }
+
         let status = imp.loader.status();
 
         match status {

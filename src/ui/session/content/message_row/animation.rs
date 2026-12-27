@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
+use adw::prelude::BinExt;
 use glib::clone;
 use glib::closure;
 use gtk::glib;
@@ -11,32 +12,31 @@ use gtk::CompositeTemplate;
 use crate::model;
 use crate::rich_text;
 use crate::ui;
-use crate::ui::MediaViewer;
 use crate::ui::MessageBodyExt;
-use crate::ui::ViewerEntry;
 use crate::utils;
 
 mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/photo.ui")]
-    pub(crate) struct MessagePhoto {
+    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/animation.ui")]
+    pub(crate) struct MessageAnimation {
         pub(super) binding: RefCell<Option<gtk::ExpressionWatch>>,
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) message: glib::WeakRef<model::Message>,
+        pub(super) animation_tile: RefCell<Option<ui::AnimationTile>>,
         #[template_child]
-        pub(super) media_tile: TemplateChild<ui::MediaTile>,
+        pub(super) media_bin: TemplateChild<adw::Bin>,
     }
 
     #[glib::object_subclass]
-    impl ObjectSubclass for MessagePhoto {
-        const NAME: &'static str = "PaplMessagePhoto";
-        type Type = super::MessagePhoto;
+    impl ObjectSubclass for MessageAnimation {
+        const NAME: &'static str = "PaplMessageAnimation";
+        type Type = super::MessageAnimation;
         type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
-            klass.bind_template();
+            Self::bind_template(klass);
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -44,7 +44,7 @@ mod imp {
         }
     }
 
-    impl ObjectImpl for MessagePhoto {
+    impl ObjectImpl for MessageAnimation {
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
@@ -75,21 +75,21 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for MessagePhoto {}
+    impl WidgetImpl for MessageAnimation {}
 }
 
 glib::wrapper! {
-    pub(crate) struct MessagePhoto(ObjectSubclass<imp::MessagePhoto>)
+    pub(crate) struct MessageAnimation(ObjectSubclass<imp::MessageAnimation>)
         @extends gtk::Widget;
 }
 
-impl MessagePhoto {
+impl MessageAnimation {
     fn message_bubble(&self) -> ui::MessageBubble {
         utils::ancestor::<_, ui::MessageBubble>(self)
     }
 }
 
-impl ui::MessageBodyExt for MessagePhoto {
+impl ui::MessageBodyExt for MessageAnimation {
     type Message = model::Message;
 
     fn set_message(&self, message: &Self::Message) {
@@ -99,6 +99,7 @@ impl ui::MessageBodyExt for MessagePhoto {
         if old_message.as_ref() == Some(message) {
             return;
         }
+
 
         if let Some(binding) = imp.binding.take() {
             binding.unwatch();
@@ -113,31 +114,30 @@ impl ui::MessageBodyExt for MessagePhoto {
         imp.message.set(Some(message));
 
         let bubble = self.message_bubble();
-
-        // Setup caption expression
         let caption_binding = model::Message::this_expression("content")
             .chain_closure::<model::BoxedRichText>(closure!(
                 |_: model::Message, content: model::BoxedMessageContent| {
-                    if let tdlib::enums::MessageContent::MessagePhoto(data) = content.0 {
-                        model::BoxedRichText(rich_text::parse(&data.caption))
-                    } else {
-                        unreachable!();
+                    match content.0 {
+                        tdlib::enums::MessageContent::MessageAnimation(data) => {
+                            model::BoxedRichText(rich_text::parse(&data.caption))
+                        }
+                        _ => unreachable!(),
                     }
                 }
             ))
             .bind(&bubble, "rich-text", Some(message));
         imp.binding.replace(Some(caption_binding));
 
-        // Load photo
         let handler_id = message.connect_content_notify(clone!(
             #[weak(rename_to = obj)]
             self,
             move |message| {
-                obj.update_photo(message);
+                obj.update_animation(message, &message.content().0);
             }
         ));
         imp.handler_id.replace(Some(handler_id));
-        self.update_photo(message);
+
+        self.update_animation(message, &message.content().0);
 
         self.notify("message");
     }
@@ -157,26 +157,26 @@ impl ui::MessageBodyExt for MessagePhoto {
     }
 }
 
-impl MessagePhoto {
-    fn update_photo(&self, message: &model::Message) {
-        if let tdlib::enums::MessageContent::MessagePhoto(data) = message.content().0 {
-            let session = message.chat_().session_();
-            let media_tile = &*self.imp().media_tile;
-            let chat = message.chat_();
-            let message_id = message.id();
-            let tile_weak = media_tile.downgrade();
-            media_tile.set_on_open_callback(move || {
-                let Some(tile) = tile_weak.upgrade() else {
-                    return;
-                };
-                let Some(item) = tile.viewer_item() else {
-                    return;
-                };
-                MediaViewer::present(&tile, &chat, vec![ViewerEntry { item, message_id }], 0);
-            });
-            media_tile.set_fit_mode(true);
-            media_tile.set_photo(&session, &data.photo);
-            media_tile.set_has_spoiler(data.has_spoiler);
-        }
+impl MessageAnimation {
+    fn update_animation(&self, message: &model::Message, content: &tdlib::enums::MessageContent) {
+        let imp = self.imp();
+
+        let tdlib::enums::MessageContent::MessageAnimation(data) = content else {
+            return;
+        };
+
+        let tile = match imp.animation_tile.borrow().clone() {
+            Some(tile) => tile,
+            None => {
+                let tile = ui::AnimationTile::default();
+                imp.media_bin.set_child(Some(&tile));
+                imp.animation_tile.replace(Some(tile.clone()));
+                tile
+            }
+        };
+
+        tile.set_fit_mode(true);
+        tile.set_animation(&message.chat_().session_(), &data.animation);
+        tile.set_has_spoiler(data.has_spoiler);
     }
 }

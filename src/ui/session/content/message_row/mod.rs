@@ -1,4 +1,5 @@
 mod album_layout;
+mod animation;
 mod animation_tile;
 mod body;
 mod bubble;
@@ -7,15 +8,13 @@ mod document;
 mod file_status;
 mod indicators;
 mod location;
-mod media_album;
-mod media_album_grid;
-mod media_album_layout;
+mod media_album_widget;
 mod media_download_button;
 mod media_loader;
 mod media_picture;
 mod media_thumbnail;
 mod media_tile;
-mod photo;
+mod message_media;
 mod reactions;
 mod reactions_chooser;
 mod reply;
@@ -23,7 +22,6 @@ mod sponsored;
 mod sticker;
 mod text;
 mod venue;
-mod video;
 mod voice;
 
 use std::cell::{Cell, RefCell};
@@ -38,6 +36,7 @@ use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+pub(crate) use self::animation::MessageAnimation;
 pub(crate) use self::animation_tile::AnimationTile;
 pub(crate) use self::body::MessageBodyExt;
 pub(crate) use self::bubble::MessageBubble;
@@ -47,14 +46,13 @@ pub(crate) use self::file_status::FileStatus;
 pub(crate) use self::indicators::MessageIndicators;
 pub(crate) use self::caption::MessageCaption;
 pub(crate) use self::location::MessageLocation;
-pub(crate) use self::media_album::MessageMediaAlbum;
-pub(crate) use self::media_album_grid::MediaAlbumGrid;
+pub(crate) use self::media_album_widget::MediaAlbum;
 pub(crate) use self::media_download_button::MediaDownloadButton;
 pub(crate) use self::media_loader::MediaLoader;
 pub(crate) use self::media_picture::MediaPicture;
 pub(crate) use self::media_thumbnail::MediaThumbnail;
 pub(crate) use self::media_tile::MediaTile;
-pub(crate) use self::photo::MessagePhoto;
+pub(crate) use self::message_media::MessageMedia;
 pub(crate) use self::reactions::MessageReactions;
 pub(crate) use self::reactions_chooser::ReactionsChooser;
 pub(crate) use self::reply::MessageReply;
@@ -62,7 +60,6 @@ pub(crate) use self::sponsored::MessageSponsored;
 pub(crate) use self::sticker::MessageSticker;
 pub(crate) use self::text::MessageText;
 pub(crate) use self::venue::MessageVenue;
-pub(crate) use self::video::MessageVideo;
 pub(crate) use self::voice::MessageVoiceNote;
 use crate::model;
 use crate::ui;
@@ -75,13 +72,12 @@ const BODY_CACHE_LIMIT: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ContentKind {
     Text,
-    Photo,
-    Video,
+    Media,
+    Animation,
     Document,
     Voice,
     Location,
     Venue,
-    MediaAlbum,
     Sticker,
     Sponsored,
 }
@@ -94,12 +90,8 @@ impl ContentKind {
             return Self::Sponsored;
         };
 
-        if message.media_album().is_some_and(|album| album.len() >= 2) {
-            return Self::MediaAlbum;
-        }
-
         match message.content().0 {
-            MessageAnimation(_) | MessageVideo(_) => Self::Video,
+            MessageAnimation(_) => Self::Animation,
             MessageAnimatedEmoji(data)
                 if data
                     .animated_emoji
@@ -118,7 +110,7 @@ impl ContentKind {
                 Self::Sticker
             }
             MessageLocation(_) => Self::Location,
-            MessagePhoto(_) => Self::Photo,
+            MessagePhoto(_) | MessageVideo(_) => Self::Media,
             MessageSticker(data)
                 if matches!(
                     data.sticker.format,
@@ -139,7 +131,7 @@ impl ContentKind {
     fn type_class(self) -> Option<&'static str> {
         match self {
             Self::Text => Some("text"),
-            Self::Photo | Self::Video | Self::MediaAlbum => Some("media"),
+            Self::Media | Self::Animation => Some("media"),
             Self::Document => Some("document"),
             Self::Voice => Some("voice"),
             Self::Location => Some("location"),
@@ -870,7 +862,8 @@ impl Row {
             return;
         }
 
-        if let Some(old_kind) = imp.current_kind.take() {
+        let old_kind = imp.current_kind.take();
+        if let Some(old_kind) = old_kind {
             if let Some(old_body) = imp.bodies.borrow().get(&old_kind).cloned() {
                 clear_body(old_kind, &old_body);
             }
@@ -915,7 +908,6 @@ impl Row {
             return body;
         }
 
-        log::debug!("Row: creating content body {kind:?}");
         let body = create_body(kind);
         body.set_hexpand(true);
         body.set_valign(gtk::Align::Start);
@@ -940,7 +932,8 @@ impl Row {
                 break;
             }
 
-            if let Some(evict_body) = imp.bodies.borrow_mut().remove(&evict_kind) {
+            let evicted_body = imp.bodies.borrow_mut().remove(&evict_kind);
+            if let Some(evict_body) = evicted_body {
                 clear_body(evict_kind, &evict_body);
                 bubble.body_stack().remove(&evict_body);
                 if let Some(suffix) = imp.suffixes.borrow_mut().remove(&evict_kind) {
@@ -981,13 +974,12 @@ impl Row {
 fn create_body(kind: ContentKind) -> gtk::Widget {
     match kind {
         ContentKind::Text => <ui::MessageText as ui::MessageBodyExt>::new().upcast(),
-        ContentKind::Photo => <ui::MessagePhoto as ui::MessageBodyExt>::new().upcast(),
-        ContentKind::Video => <ui::MessageVideo as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::Media => <ui::MessageMedia as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::Animation => <ui::MessageAnimation as ui::MessageBodyExt>::new().upcast(),
         ContentKind::Document => <ui::MessageDocument as ui::MessageBodyExt>::new().upcast(),
         ContentKind::Voice => <ui::MessageVoiceNote as ui::MessageBodyExt>::new().upcast(),
         ContentKind::Location => <ui::MessageLocation as ui::MessageBodyExt>::new().upcast(),
         ContentKind::Venue => <ui::MessageVenue as ui::MessageBodyExt>::new().upcast(),
-        ContentKind::MediaAlbum => <ui::MessageMediaAlbum as ui::MessageBodyExt>::new().upcast(),
         ContentKind::Sticker => <ui::MessageSticker as ui::MessageBodyExt>::new().upcast(),
         ContentKind::Sponsored => <ui::MessageSponsored as ui::MessageBodyExt>::new().upcast(),
     }
@@ -1011,12 +1003,12 @@ fn set_body_message(kind: ContentKind, body: &gtk::Widget, message: &glib::Objec
             .downcast_ref::<ui::MessageText>()
             .unwrap()
             .set_message(message.downcast_ref().unwrap()),
-        ContentKind::Photo => body
-            .downcast_ref::<ui::MessagePhoto>()
+        ContentKind::Media => body
+            .downcast_ref::<ui::MessageMedia>()
             .unwrap()
             .set_message(message.downcast_ref().unwrap()),
-        ContentKind::Video => body
-            .downcast_ref::<ui::MessageVideo>()
+        ContentKind::Animation => body
+            .downcast_ref::<ui::MessageAnimation>()
             .unwrap()
             .set_message(message.downcast_ref().unwrap()),
         ContentKind::Document => body
@@ -1035,10 +1027,6 @@ fn set_body_message(kind: ContentKind, body: &gtk::Widget, message: &glib::Objec
             .downcast_ref::<ui::MessageVenue>()
             .unwrap()
             .set_message(message.downcast_ref().unwrap()),
-        ContentKind::MediaAlbum => body
-            .downcast_ref::<ui::MessageMediaAlbum>()
-            .unwrap()
-            .set_message(message.downcast_ref().unwrap()),
         ContentKind::Sticker => body
             .downcast_ref::<ui::MessageSticker>()
             .unwrap()
@@ -1053,8 +1041,8 @@ fn set_body_message(kind: ContentKind, body: &gtk::Widget, message: &glib::Objec
 fn clear_body(kind: ContentKind, body: &gtk::Widget) {
     match kind {
         ContentKind::Text => body.downcast_ref::<ui::MessageText>().unwrap().clear(),
-        ContentKind::Photo => body.downcast_ref::<ui::MessagePhoto>().unwrap().clear(),
-        ContentKind::Video => body.downcast_ref::<ui::MessageVideo>().unwrap().clear(),
+        ContentKind::Media => body.downcast_ref::<ui::MessageMedia>().unwrap().clear(),
+        ContentKind::Animation => body.downcast_ref::<ui::MessageAnimation>().unwrap().clear(),
         ContentKind::Document => body.downcast_ref::<ui::MessageDocument>().unwrap().clear(),
         ContentKind::Voice => body.downcast_ref::<ui::MessageVoiceNote>().unwrap().clear(),
         ContentKind::Location => body
@@ -1062,10 +1050,6 @@ fn clear_body(kind: ContentKind, body: &gtk::Widget) {
             .unwrap()
             .clear(),
         ContentKind::Venue => body.downcast_ref::<ui::MessageVenue>().unwrap().clear(),
-        ContentKind::MediaAlbum => body
-            .downcast_ref::<ui::MessageMediaAlbum>()
-            .unwrap()
-            .clear(),
         ContentKind::Sticker => body.downcast_ref::<ui::MessageSticker>().unwrap().clear(),
         ContentKind::Sponsored => body
             .downcast_ref::<ui::MessageSponsored>()

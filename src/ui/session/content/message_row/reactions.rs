@@ -229,6 +229,7 @@ impl MessageReactions {
             }
         }
 
+
         if let Some(binding) = imp.reactions_binding.take() {
             binding.unwatch();
         }
@@ -276,9 +277,10 @@ impl MessageReactions {
                 tdlib::enums::ReactionType::Paid => continue,
             };
 
-            let chip = existing
-                .remove(&emoji)
-                .unwrap_or_else(|| self.create_reaction_chip(&emoji));
+            let chip = match existing.remove(&emoji) {
+                Some(chip) => chip,
+                None => self.create_reaction_chip(&emoji),
+            };
 
             let label = format!("{} {}", utils::emoji_string(&emoji), reaction.total_count);
             if chip.label.label() != label {

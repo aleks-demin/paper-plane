@@ -108,6 +108,18 @@ impl Default for MediaThumbnail {
 }
 
 impl MediaThumbnail {
+    /// Clears the preview and the thumbnail, invalidating pending async work.
+    pub(crate) fn clear(&self) {
+        let imp = self.imp();
+
+        imp.generation.set(imp.generation.get() + 1);
+        imp.preview.borrow_mut().take();
+        imp.thumbnail.borrow_mut().take();
+        imp.thumbnail_texture.borrow_mut().take();
+        imp.pending_thumbnail_file_id.set(0);
+        self.apply_display_state();
+    }
+
     /// Sets whether the preview is shown fully over a blurred backdrop instead
     /// of being cropped to fill the tile.
     pub(crate) fn set_fit_mode(&self, fit_mode: bool) {

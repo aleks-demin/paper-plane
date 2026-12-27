@@ -172,7 +172,8 @@ impl MessageIndicators {
     }
 
     pub(crate) fn set_message(&self, message: &glib::Object) {
-        if self.message().as_ref() == Some(message) {
+        let previous = self.message();
+        if previous.as_ref() == Some(message) {
             return;
         }
 

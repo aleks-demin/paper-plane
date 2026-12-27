@@ -116,9 +116,11 @@ impl ChatHistoryRow {
     }
 
     pub(crate) fn set_item(&self, item: Option<glib::Object>) {
-        if self.item() == item {
+        let previous_item = self.item();
+        if previous_item == item {
             return;
         }
+
 
         if item.is_none() {
             if let Some(child) = self

@@ -216,10 +216,16 @@ impl MessageBubble {
     pub(crate) fn update_from_message(&self, message: &model::Message, force_hide_sender: bool) {
         let imp = self.imp();
 
-        imp.message_caption
-            .set_session(Some(message.chat_().session_()));
-        imp.indicators.set_message(message.upcast_ref());
-        imp.reactions.set_message(message.clone().upcast());
+        {
+            imp.message_caption
+                .set_session(Some(message.chat_().session_()));
+        }
+        {
+            imp.indicators.set_message(message.upcast_ref());
+        }
+        {
+            imp.reactions.set_message(message.clone().upcast());
+        }
 
         let is_channel = if let model::ChatType::Supergroup(data) = message.chat_().chat_type() {
             data.is_channel()
@@ -260,62 +266,69 @@ impl MessageBubble {
             None
         };
 
-        // Handle MessageReply, reusing the widget when the row is recycled or
-        // its content is updated.
-        if matches!(
-            message.reply_to(),
-            Some(model::BoxedMessageReplyTo(
-                tdlib::enums::MessageReplyTo::Message(_)
-            ))
-        ) {
-            let reply = {
-                let mut message_reply = imp.message_reply.borrow_mut();
-                if let Some(reply) = message_reply.as_ref() {
-                    reply.clone()
-                } else {
-                    let reply = ui::MessageReply::new(message);
-                    *message_reply = Some(reply.clone());
-                    reply
+        {
+            // Handle MessageReply, reusing the widget when the row is recycled or
+            // its content is updated.
+            if matches!(
+                message.reply_to(),
+                Some(model::BoxedMessageReplyTo(
+                    tdlib::enums::MessageReplyTo::Message(_)
+                ))
+            ) {
+                let reply = {
+                    let mut message_reply = imp.message_reply.borrow_mut();
+                    if let Some(reply) = message_reply.as_ref() {
+                        reply.clone()
+                    } else {
+                        let reply = ui::MessageReply::new(message);
+                        *message_reply = Some(reply.clone());
+                        reply
+                    }
+                };
+                reply.set_message(message);
+
+                // FIXME: Do not show message reply when message is being deleted
+                reply.set_visible(true);
+                if imp.message_reply_bin.child().is_none() {
+                    imp.message_reply_bin.set_child(Some(&reply));
                 }
-            };
-            reply.set_message(message);
 
-            // FIXME: Do not show message reply when message is being deleted
-            reply.set_visible(true);
-            if imp.message_reply_bin.child().is_none() {
-                imp.message_reply_bin.set_child(Some(&reply));
-            }
-
-            self.add_css_class("with-reply");
-        } else {
-            if imp.message_reply_bin.child().is_some() {
-                if let Some(reply) = imp.message_reply.borrow().as_ref() {
-                    reply.clear();
-                    reply.set_visible(false);
-                    imp.message_reply_bin.set_child(gtk::Widget::NONE);
+                self.add_css_class("with-reply");
+            } else {
+                if imp.message_reply_bin.child().is_some() {
+                    if let Some(reply) = imp.message_reply.borrow().as_ref() {
+                        reply.clear();
+                        reply.set_visible(false);
+                        imp.message_reply_bin.set_child(gtk::Widget::NONE);
+                    }
                 }
-            }
 
-            self.remove_css_class("with-reply");
+                self.remove_css_class("with-reply");
+            }
         }
 
-        // Show sender label, if needed
-        if let Some(maybe_id) = show_sender {
-            let sender_name_expression = message.sender_display_name_expression();
-            let sender_binding =
-                sender_name_expression.bind(&*imp.sender_label, "label", glib::Object::NONE);
-            imp.sender_binding.replace(Some(sender_binding));
+        {
+            // Show sender label, if needed
+            if let Some(maybe_id) = show_sender {
+                let sender_name_expression = message.sender_display_name_expression();
+                let sender_binding = sender_name_expression.bind(
+                    &*imp.sender_label,
+                    "label",
+                    glib::Object::NONE,
+                );
+                imp.sender_binding.replace(Some(sender_binding));
 
-            self.update_sender_color(maybe_id);
+                self.update_sender_color(maybe_id);
 
-            imp.sender_label.set_visible(true);
-        } else {
-            if let Some(old_class) = imp.sender_color_class.take() {
-                imp.sender_label.remove_css_class(&old_class);
+                imp.sender_label.set_visible(true);
+            } else {
+                if let Some(old_class) = imp.sender_color_class.take() {
+                    imp.sender_label.remove_css_class(&old_class);
+                }
+
+                imp.sender_label.set_label("");
+                imp.sender_label.set_visible(false);
             }
-
-            imp.sender_label.set_label("");
-            imp.sender_label.set_visible(false);
         }
     }
 
