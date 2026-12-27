@@ -458,6 +458,26 @@ impl ChatHistory {
             "message-row.copy-text",
             false,
         ));
+
+        let is_document = row.message().downcast_ref::<model::Message>().is_some_and(|message| {
+            matches!(
+                message.content().0,
+                tdlib::enums::MessageContent::MessageDocument(_)
+            )
+        });
+        if is_document {
+            section.append_item(&append_item(
+                &gettext("_Save to Downloads"),
+                "message-row.save-to-downloads",
+                false,
+            ));
+            section.append_item(&append_item(
+                &gettext("Save _As…"),
+                "message-row.save-as",
+                false,
+            ));
+        }
+
         section.append_item(&append_item(
             &gettext("Delete for Ever_yone"),
             "message-row.revoke-delete",

@@ -61,6 +61,8 @@ pub(crate) use self::sticker::MessageSticker;
 pub(crate) use self::text::MessageText;
 pub(crate) use self::venue::MessageVenue;
 pub(crate) use self::voice::MessageVoiceNote;
+use super::save;
+use super::save::SaveDestination;
 use crate::model;
 use crate::ui;
 use crate::utils;
@@ -204,6 +206,20 @@ mod imp {
             klass.install_action("message-row.copy-text", None, move |widget, _, _| {
                 widget.copy_text()
             });
+            klass.install_action_async(
+                "message-row.save-to-downloads",
+                None,
+                |widget, _, _| async move {
+                    widget.save_document(false).await;
+                },
+            );
+            klass.install_action_async(
+                "message-row.save-as",
+                None,
+                |widget, _, _| async move {
+                    widget.save_document(true).await;
+                },
+            );
             klass.install_action("message-row.report", None, move |widget, _, _| {
                 widget.report_sponsored_message()
             });
@@ -778,6 +794,93 @@ impl Row {
     fn prepare_message_menu(&self) {
         if let Some(message) = self.message().downcast_ref::<model::Message>() {
             message.fetch_properties();
+        }
+    }
+
+    /// Saves the document of this message to Downloads or to a location
+    /// chosen by the user.
+    async fn save_document(&self, save_as: bool) {
+        let Ok(message) = self.message().downcast::<model::Message>() else {
+            return;
+        };
+        let tdlib::enums::MessageContent::MessageDocument(data) = message.content().0 else {
+            return;
+        };
+
+        let file = data.document.document;
+        let file_name = if data.document.file_name.is_empty() {
+            std::path::Path::new(&file.local.path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("file")
+                .to_string()
+        } else {
+            data.document.file_name
+        };
+        let session = message.chat_().session_();
+
+        let (destination, is_downloads) = if save_as {
+            let Some(parent) = self
+                .root()
+                .and_then(|root| root.downcast::<gtk::Window>().ok())
+            else {
+                return;
+            };
+
+            let dialog = gtk::FileDialog::new();
+            let title = gettext("Save File");
+            dialog.set_title(&title);
+            dialog.set_initial_name(Some(&file_name));
+
+            let Ok(destination) = dialog.save_future(Some(&parent)).await else {
+                return;
+            };
+
+            (SaveDestination::File(destination), false)
+        } else {
+            (SaveDestination::Downloads, true)
+        };
+
+        let path = if !file.local.path.is_empty() {
+            file.local.path
+        } else {
+            utils::show_toast(self, gettext("Downloading file…"));
+            match session.download_file(file.id).await {
+                Ok(file) if !file.local.path.is_empty() => file.local.path,
+                Ok(_) => {
+                    log::warn!("Downloaded file {} has no local path", file.id);
+                    if self.root().is_some() {
+                        utils::show_toast(self, gettext("Failed to save file"));
+                    }
+                    return;
+                }
+                Err(err) => {
+                    log::warn!("Failed to download file {}: {err:?}", file.id);
+                    if self.root().is_some() {
+                        utils::show_toast(self, gettext("Failed to save file"));
+                    }
+                    return;
+                }
+            }
+        };
+
+        match save::save_file(&path, &file_name, destination).await {
+            Ok(()) => {
+                if self.root().is_some() {
+                    let title = if is_downloads {
+                        gettext("Saved to Downloads")
+                    } else {
+                        gettext("Saved")
+                    };
+                    utils::show_toast(self, title);
+                }
+            }
+            Err(err) => {
+                log::warn!("Failed to save file: {err}");
+                if self.root().is_some() {
+                    utils::show_toast(self, gettext("Failed to save file"));
+                }
+            }
         }
     }
 

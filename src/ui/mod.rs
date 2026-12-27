@@ -67,6 +67,8 @@ pub(crate) use self::session::MessageVoiceNote;
 pub(crate) use self::session::PreferencesDialog;
 pub(crate) use self::session::ReactionsChooser;
 pub(crate) use self::session::Row as SessionRow;
+pub(crate) use self::session::SendMediaItem;
+pub(crate) use self::session::SendMediaKind;
 pub(crate) use self::session::SendMediaWindow;
 pub(crate) use self::session::Session;
 pub(crate) use self::session::Sidebar;

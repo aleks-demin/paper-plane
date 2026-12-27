@@ -6,6 +6,7 @@ mod event_row;
 mod media_viewer;
 mod media_viewer_page;
 mod message_row;
+mod save;
 mod send_media_window;
 
 use std::sync::OnceLock;
@@ -46,6 +47,8 @@ pub(crate) use self::message_row::MessageVenue;
 pub(crate) use self::message_row::MessageVoiceNote;
 pub(crate) use self::message_row::ReactionsChooser;
 pub(crate) use self::message_row::Row as MessageRow;
+pub(crate) use self::send_media_window::SendMediaItem;
+pub(crate) use self::send_media_window::SendMediaKind;
 pub(crate) use self::send_media_window::SendMediaWindow;
 use crate::model;
 

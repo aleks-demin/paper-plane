@@ -3,10 +3,10 @@ using Adw 1;
 
 
 template $PaplSendMediaWindow : Adw.Window {
-  default-width: 500;
-  default-height: 500;
+  default-width: 600;
+  default-height: 600;
   modal: true;
-  title: _("Send Image");
+  title: _("Send Media");
 
   EventControllerKey {
     key-pressed => $on_key_pressed() swapped;
@@ -19,7 +19,23 @@ template $PaplSendMediaWindow : Adw.Window {
       [top]
       HeaderBar {}
 
-      Picture picture {}
+      ScrolledWindow {
+        hexpand: true;
+        vexpand: true;
+        hscrollbar-policy: never;
+
+        child: Box preview_box {
+          orientation: vertical;
+          spacing: 12;
+          margin-top: 12;
+          margin-bottom: 12;
+          margin-start: 12;
+          margin-end: 12;
+          halign: center;
+          valign: center;
+          hexpand: true;
+        };
+      }
 
       [bottom]
       Adw.Clamp {
@@ -32,23 +48,15 @@ template $PaplSendMediaWindow : Adw.Window {
             placeholder-text: _("Caption");
           }
 
-          Adw.SplitButton {
+          Button send_button {
             styles ["small-pill", "suggested-action"]
 
             action-name: "send-media-window.send-message";
             label: _("Send");
-            menu-model: more_options_menu;
             valign: end;
           }
         }
       }
     }
   };
-}
-
-menu more_options_menu {
-  item {
-    label: _("Send as _File");
-    action: "send-media-window.send-as-file";
-  }
 }

@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use anyhow::anyhow;
@@ -21,7 +22,22 @@ use crate::types::MessageId;
 use crate::ui;
 use crate::utils;
 
+static UPLOAD_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 const PHOTO_MIME_TYPES: &[&str] = &["image/png", "image/jpeg"];
+const VIDEO_MIME_TYPES: &[&str] = &[
+    "video/mp4",
+    "video/webm",
+    "video/ogg",
+    "video/quicktime",
+    "video/x-matroska",
+    "video/x-msvideo",
+    "video/mpeg",
+    "video/3gpp",
+];
+const MEDIA_SUFFIXES: &[&str] = &[
+    "png", "jpg", "jpeg", "mp4", "m4v", "mov", "mkv", "webm", "avi", "ogv", "mpg", "mpeg", "3gp",
+];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum ChatActionBarState {
@@ -77,7 +93,7 @@ mod imp {
         #[template_child]
         pub(super) send_message_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub(super) select_file_button: TemplateChild<gtk::Button>,
+        pub(super) attach_button: TemplateChild<gtk::MenuButton>,
         #[template_child]
         pub(super) restriction_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -103,10 +119,17 @@ mod imp {
                 },
             );
             klass.install_action_async(
-                "chat-action-bar.select-file",
+                "chat-action-bar.attach-media",
                 None,
                 |widget, _, _| async move {
-                    widget.select_file().await;
+                    widget.attach(true).await;
+                },
+            );
+            klass.install_action_async(
+                "chat-action-bar.attach-file",
+                None,
+                |widget, _, _| async move {
+                    widget.attach(false).await;
                 },
             );
             klass.install_action_async(
@@ -564,27 +587,152 @@ impl ChatActionBar {
         emoji_chooser.as_ref().unwrap().popup();
     }
 
-    async fn select_file(&self) {
+    async fn attach(&self, media_only: bool) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let Some(parent) = self.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+
         let dialog = gtk::FileDialog::new();
-        let filter = gtk::FileFilter::new();
-        let filters = gio::ListStore::new::<gtk::FileFilter>();
-        let parent = self.root().and_downcast::<gtk::Window>().unwrap();
 
-        filter.set_name(Some(&gettext("Images")));
-        for mime in PHOTO_MIME_TYPES {
-            filter.add_mime_type(mime);
+        if media_only {
+            let filter = gtk::FileFilter::new();
+            let filters = gio::ListStore::new::<gtk::FileFilter>();
+
+            filter.set_name(Some(&gettext("Images and Videos")));
+            for mime in PHOTO_MIME_TYPES.iter().chain(VIDEO_MIME_TYPES) {
+                filter.add_mime_type(mime);
+            }
+            for suffix in MEDIA_SUFFIXES {
+                filter.add_suffix(suffix);
+            }
+
+            filters.append(&filter);
+            dialog.set_filters(Some(&filters));
+            dialog.set_default_filter(Some(&filter));
         }
 
-        filters.append(&filter);
-        dialog.set_filters(Some(&filters));
+        let Ok(model) = dialog.open_multiple_future(Some(&parent)).await else {
+            return;
+        };
 
-        if let Ok(file) = dialog.open_future(Some(&parent)).await {
-            let path = file.path().unwrap().to_str().unwrap().to_string();
-            let chat = self.chat().unwrap();
+        let mut items = Vec::new();
+        for file in model.iter::<gio::File>().flatten() {
+            let Some(path) = file.path() else {
+                continue;
+            };
+            let display_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("file")
+                .to_string();
 
-            ui::SendMediaWindow::new(&parent, &chat, path, self.imp().state.get().replying())
-                .present();
+            let Some(staged_path) = self.stage_file(&path, &display_name).await else {
+                continue;
+            };
+
+            let kind = if media_only {
+                let content_type = gio::File::for_path(&staged_path)
+                    .query_info_future(
+                        "standard::content-type",
+                        gio::FileQueryInfoFlags::NONE,
+                        glib::Priority::DEFAULT,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|info| info.content_type())
+                    .unwrap_or_else(|| {
+                        gio::content_type_guess(Some(&display_name), &[]).0
+                    });
+
+                if PHOTO_MIME_TYPES.contains(&content_type.as_str()) {
+                    ui::SendMediaKind::Photo
+                } else if content_type.starts_with("video/") {
+                    ui::SendMediaKind::Video
+                } else {
+                    ui::SendMediaKind::Document
+                }
+            } else {
+                ui::SendMediaKind::Document
+            };
+
+            items.push(ui::SendMediaItem {
+                path: staged_path.to_string_lossy().into_owned(),
+                kind,
+            });
         }
+
+        if items.is_empty() {
+            return;
+        }
+
+        ui::SendMediaWindow::new(&parent, &chat, items, self.imp().state.get().replying())
+            .present();
+    }
+
+    /// Copies the selected file into the application temporary directory.
+    ///
+    /// TDLib needs a real local file path it can resolve, while files chosen
+    /// through the document portal can live in locations that are only
+    /// accessible while the portal mount is valid for the application.
+    async fn stage_file(
+        &self,
+        source_path: &std::path::Path,
+        display_name: &str,
+    ) -> Option<std::path::PathBuf> {
+        let Some(temp_dir) = utils::temp_dir() else {
+            utils::show_toast(self, gettext("Couldn't access the temporary directory"));
+            return None;
+        };
+
+
+
+        let id = UPLOAD_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let timestamp = glib::DateTime::now_local()
+            .ok()
+            .map(|date_time| date_time.to_unix())
+            .unwrap_or(0);
+        let destination_dir = temp_dir
+            .join("uploads")
+            .join(format!("{timestamp}-{id}"));
+        if let Err(err) = std::fs::create_dir_all(&destination_dir) {
+            log::warn!("Failed to create an upload directory: {err:?}");
+            utils::show_toast(self, gettext("Couldn't access the temporary directory"));
+            return None;
+        }
+
+        let file_name = source_path
+            .file_name()
+            .filter(|name| !name.is_empty())
+            .map(std::ffi::OsStr::to_os_string)
+            .unwrap_or_else(|| std::ffi::OsString::from("file"));
+        let destination_path = destination_dir.join(file_name);
+        let destination = gio::File::for_path(&destination_path);
+        let source = gio::File::for_path(source_path);
+
+        let (copy_future, _progress) = source.copy_future(
+            &destination,
+            gio::FileCopyFlags::NONE,
+            glib::Priority::DEFAULT,
+        );
+        if let Err(err) = copy_future.await {
+            log::warn!(
+                "Failed to read selected file {}: {err:?}",
+                source_path.display()
+            );
+            utils::show_toast(
+                self,
+                gettext_f(
+                    "Couldn't read {file_name}",
+                    &[("file_name", display_name)],
+                ),
+            );
+            return None;
+        }
+
+        Some(destination_path)
     }
 
     async fn edit_message(&self) {
@@ -857,8 +1005,8 @@ impl ChatActionBar {
         {
             let extension = match mime.as_str() {
                 "image/png" => "png",
-                "image/jpg" => "jpg",
-                _ => unreachable!(),
+                "image/jpeg" | "image/jpg" => "jpg",
+                _ => "png",
             };
 
             let temp_dir = utils::temp_dir()
@@ -868,9 +1016,17 @@ impl ChatActionBar {
             save_stream_to_file(stream, &path).await?;
 
             let parent = self.root().and_downcast().unwrap();
-            let path = path.to_str().unwrap().to_string();
-            ui::SendMediaWindow::new(&parent, &chat, path, self.imp().state.get().replying())
-                .present();
+            let item = ui::SendMediaItem {
+                path: path.to_string_lossy().into_owned(),
+                kind: ui::SendMediaKind::Photo,
+            };
+            ui::SendMediaWindow::new(
+                &parent,
+                &chat,
+                vec![item],
+                self.imp().state.get().replying(),
+            )
+            .present();
         }
 
         Ok(())

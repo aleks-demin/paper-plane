@@ -48,6 +48,8 @@ pub(crate) use self::content::MessageText;
 pub(crate) use self::content::MessageVenue;
 pub(crate) use self::content::MessageVoiceNote;
 pub(crate) use self::content::ReactionsChooser;
+pub(crate) use self::content::SendMediaItem;
+pub(crate) use self::content::SendMediaKind;
 pub(crate) use self::content::SendMediaWindow;
 pub(crate) use self::content::ViewerEntry;
 pub(crate) use self::content::ViewerItem;

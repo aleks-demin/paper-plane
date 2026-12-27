@@ -60,12 +60,13 @@ template $PaplChatActionBar  {
         child: Box {
           styles ["toolbar"]
 
-          Button select_file_button {
+          MenuButton attach_button {
             styles ["circular"]
 
             valign: end;
-            action-name: "chat-action-bar.select-file";
+            menu-model: attach_menu;
             icon-name: "mail-attachment-symbolic";
+            tooltip-text: _("Attach");
           }
 
           $PaplMessageEntry message_entry {
@@ -137,6 +138,20 @@ template $PaplChatActionBar  {
           styles ["accent", "small-pill"]
         };
       };
+    }
+  }
+}
+
+menu attach_menu {
+  section {
+    item {
+      label: _("_Photo or Video");
+      action: "chat-action-bar.attach-media";
+    }
+
+    item {
+      label: _("_File");
+      action: "chat-action-bar.attach-file";
     }
   }
 }

@@ -186,6 +186,7 @@ pub(crate) fn ancestor<W: IsA<gtk::Widget>, T: IsA<gtk::Widget>>(widget: &W) -> 
         .unwrap()
 }
 
+
 pub(crate) fn unparent_children<W: IsA<gtk::Widget>>(widget: &W) {
     let mut child = widget.first_child();
     while let Some(child_) = child {

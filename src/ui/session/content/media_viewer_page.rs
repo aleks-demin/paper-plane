@@ -1,8 +1,6 @@
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
-use std::path::Path;
-use std::path::PathBuf;
 
 use adw::prelude::*;
 use gettextrs::gettext;
@@ -17,6 +15,8 @@ use super::media_viewer::MediaViewer;
 use super::media_viewer::ViewerItem;
 use super::message_row::FileStatus;
 use super::message_row::MediaLoader;
+use super::save;
+use super::save::SaveDestination;
 use crate::model;
 use crate::model::MediaType;
 use crate::ui::BlurredPicture;
@@ -24,15 +24,6 @@ use crate::utils;
 
 /// The duration of the crossfade animation, in ms.
 const CROSSFADE_DURATION: u32 = 180;
-
-/// The destination of a save operation of a media viewer page.
-#[derive(Clone)]
-enum SaveDestination {
-    /// The user's Downloads directory, with a unique file name.
-    Downloads,
-    /// The file chosen by the user in the save dialog.
-    File(gio::File),
-}
 
 mod imp {
     use super::*;
@@ -641,36 +632,9 @@ impl MediaViewerPage {
             #[weak(rename_to = page)]
             self,
             async move {
-                let is_downloads = matches!(&destination, SaveDestination::Downloads);
-
-                let result: Result<(), String> = match destination {
-                    SaveDestination::Downloads => {
-                        let downloads_dir = downloads_dir();
-                        let dest_path = gio::spawn_blocking(move || {
-                            std::fs::create_dir_all(&downloads_dir)?;
-                            Ok::<_, std::io::Error>(unique_file_path(&downloads_dir, &file_name))
-                        })
-                        .await
-                        .unwrap();
-
-                        match dest_path {
-                            Ok(dest_path) => {
-                                let source = gio::File::for_path(&source_path);
-                                let destination = gio::File::for_path(&dest_path);
-                                copy_file(source, destination, gio::FileCopyFlags::NONE)
-                                    .await
-                                    .map_err(|error| error.to_string())
-                            }
-                            Err(error) => Err(error.to_string()),
-                        }
-                    }
-                    SaveDestination::File(destination) => {
-                        let source = gio::File::for_path(&source_path);
-                        copy_file(source, destination, gio::FileCopyFlags::OVERWRITE)
-                            .await
-                            .map_err(|error| error.to_string())
-                    }
-                };
+                let is_downloads = destination.is_downloads();
+                let result =
+                    save::save_file(&source_path, &file_name, destination).await;
 
                 if page.imp().generation.get() == generation {
                     page.imp().is_saving.set(false);
@@ -712,45 +676,3 @@ impl MediaViewerPage {
     }
 }
 
-/// Returns the user's Downloads directory.
-fn downloads_dir() -> PathBuf {
-    glib::user_special_dir(glib::UserDirectory::Downloads)
-        .unwrap_or_else(|| glib::home_dir().join("Downloads"))
-}
-
-/// Returns a path in `dir` for a file named `file_name`, adding a numeric
-/// suffix if a file with that name already exists.
-fn unique_file_path(dir: &Path, file_name: &str) -> PathBuf {
-    let path = Path::new(file_name);
-    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or(file_name);
-    let extension = path.extension().and_then(|extension| extension.to_str());
-
-    let mut counter = 0;
-    loop {
-        let name = if counter == 0 {
-            file_name.to_string()
-        } else {
-            match extension {
-                Some(extension) => format!("{stem} ({counter}).{extension}"),
-                None => format!("{stem} ({counter})"),
-            }
-        };
-        let candidate = dir.join(name);
-
-        if !candidate.exists() {
-            return candidate;
-        }
-
-        counter += 1;
-    }
-}
-
-/// Copies a file with the given flags.
-async fn copy_file(
-    source: gio::File,
-    destination: gio::File,
-    flags: gio::FileCopyFlags,
-) -> Result<(), glib::Error> {
-    let (future, _progress) = source.copy_future(&destination, flags, glib::Priority::DEFAULT);
-    future.await
-}
