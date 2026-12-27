@@ -14,7 +14,7 @@ use crate::rich_text::RichText;
 use crate::ui;
 use crate::utils;
 
-const MAX_WIDTH: i32 = 510;
+pub(super) const MAX_WIDTH: i32 = 510;
 const SENDER_COLOR_CLASSES: &[&str] = &[
     "sender-text-red",
     "sender-text-orange",

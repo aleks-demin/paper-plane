@@ -5,6 +5,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use super::album_layout::{self, AlbumLayout, PhysicalSize, Rect};
+use super::bubble::MAX_WIDTH as MESSAGE_MAX_WIDTH;
 use super::MediaTile;
 use crate::model;
 
@@ -60,6 +61,9 @@ mod imp {
         /// The canonical layout, computed from media aspect ratios. Actual
         /// allocations scale this layout.
         pub(super) layout: RefCell<Option<AlbumLayout>>,
+        /// Whether a single media item with a caption should reserve the full
+        /// message width, with its blurred backdrop filling the extra space.
+        pub(super) reserve_full_width: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -111,12 +115,25 @@ mod imp {
 
             match _orientation {
                 gtk::Orientation::Horizontal => {
+                    // Single media with a caption uses the full message width,
+                    // with the extra space around the media filled by its
+                    // blurred backdrop.
+                    let natural_width = if self.reserve_full_width.get() {
+                        natural_width.max(MESSAGE_MAX_WIDTH)
+                    } else {
+                        natural_width
+                    };
                     (MIN_WIDTH.min(natural_width), natural_width, -1, -1)
                 }
                 // `Orientation` is non-exhaustive, but only has two variants.
                 _ => {
                     if _for_size > 0 {
-                        let height = scaled_height(layout, _for_size as f64)
+                        // Single media may be allocated wider than its
+                        // canonical layout, with the extra space filled by a
+                        // blurred backdrop, so the height never grows beyond
+                        // the natural height.
+                        let width = (_for_size as f64).min(layout.width.max(0.0));
+                        let height = scaled_height(layout, width)
                             .max(MIN_HEIGHT as f64)
                             .round() as i32;
                         (height, height, -1, -1)
@@ -145,7 +162,14 @@ mod imp {
                 } else {
                     1.0
                 };
-                if (scale - 1.0).abs() > f64::EPSILON {
+                let can_stretch = self.active_count.get() > 1 || self.reserve_full_width.get();
+                if scale > 1.0 + f64::EPSILON && can_stretch {
+                    // When wider than the canonical layout, keep the height
+                    // and stretch the grid horizontally. Single media with a
+                    // caption fills the extra space with its blurred backdrop,
+                    // while album tiles crop their content.
+                    stretch_rects_horizontally(&layout.rects, scale)
+                } else if (scale - 1.0).abs() > f64::EPSILON {
                     scale_rects(&layout.rects, scale)
                 } else {
                     layout.rects.clone()
@@ -321,6 +345,7 @@ impl MediaAlbum {
             slot.unbind();
         }
         imp.active_count.set(0);
+        imp.reserve_full_width.set(false);
         imp.layout.borrow_mut().take();
 
         self.invalidate_layout();
@@ -349,17 +374,23 @@ impl MediaAlbum {
 
     fn recompute_layout(&self) {
         let imp = self.imp();
-        let sizes: Vec<PhysicalSize> = imp
+        let messages: Vec<model::Message> = imp
             .slots
             .borrow()
             .iter()
             .take(imp.active_count.get())
             .filter_map(|slot| slot.message.upgrade())
+            .collect();
+        let sizes: Vec<PhysicalSize> = messages
+            .iter()
             .map(|message| PhysicalSize {
-                width: media_aspect_ratio(&message),
+                width: media_aspect_ratio(message),
                 height: 1.0,
             })
             .collect();
+
+        let reserve_full_width = messages.len() == 1 && has_caption(&messages[0]);
+        imp.reserve_full_width.set(reserve_full_width);
 
         let layout = album_layout::calculate_album_grid(
             &sizes,
@@ -400,6 +431,18 @@ fn bind_tile(tile: &MediaTile, message: &model::Message, fit_mode: bool) {
     }
 }
 
+fn has_caption(message: &model::Message) -> bool {
+    let content = message.content();
+
+    let caption = match &content.0 {
+        tdlib::enums::MessageContent::MessagePhoto(data) => Some(&data.caption),
+        tdlib::enums::MessageContent::MessageVideo(data) => Some(&data.caption),
+        _ => None,
+    };
+
+    caption.is_some_and(|caption| !caption.text.trim().is_empty())
+}
+
 fn media_aspect_ratio(message: &model::Message) -> f64 {
     let content = message.content();
 
@@ -424,6 +467,25 @@ fn media_aspect_ratio(message: &model::Message) -> f64 {
 fn scaled_height(layout: &AlbumLayout, width: f64) -> f64 {
     let scale = (width / layout.width.max(1.0)).max(0.0);
     layout.height * scale
+}
+
+/// Stretches the rects of the layout horizontally by the given factor,
+/// keeping their vertical positions and heights unchanged.
+fn stretch_rects_horizontally(rects: &[Rect], factor: f64) -> Vec<Rect> {
+    rects
+        .iter()
+        .map(|rect| {
+            let left = (rect.x * factor).round();
+            let right = ((rect.x + rect.width) * factor).round();
+
+            Rect {
+                x: left,
+                y: rect.y,
+                width: (right - left).max(1.0),
+                height: rect.height,
+            }
+        })
+        .collect()
 }
 
 /// Scales the rects of the layout uniformly by the given factor.
