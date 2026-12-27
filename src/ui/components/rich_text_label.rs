@@ -7,7 +7,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 use gtk::gdk;
-use gtk::gio;
 use gtk::glib;
 use gtk::glib::clone;
 use gtk::graphene;
@@ -102,7 +101,6 @@ mod imp {
         pub(super) blocks: RefCell<Vec<BlockSpan>>,
         pub(super) emojis: RefCell<Vec<EmojiSpan>>,
         pub(super) textures: RefCell<HashMap<i64, gdk::Texture>>,
-        pub(super) loading_emojis: RefCell<HashSet<(u64, i64)>>,
         pub(super) session: RefCell<Option<model::ClientStateSession>>,
         pub(super) session_generation: Cell<u64>,
         pub(super) generation: Cell<u64>,
@@ -225,11 +223,11 @@ impl RichTextLabel {
         imp.session_generation
             .set(imp.session_generation.get().wrapping_add(1));
         imp.textures.borrow_mut().clear();
-        imp.loading_emojis.borrow_mut().clear();
+        let missing = self.resolve_cached_emojis();
         self.rebuild_attributes();
         self.queue_resize();
         self.queue_draw();
-        self.request_emojis();
+        self.request_emojis(missing);
     }
 
     /// Sets the trailing indicator placeholder and shape reservation.
@@ -333,8 +331,9 @@ impl RichTextLabel {
         label.set_margin_top(top);
         label.set_margin_bottom(bottom);
 
+        let missing_emojis = self.resolve_cached_emojis();
         self.apply_text();
-        self.request_emojis();
+        self.request_emojis(missing_emojis);
     }
 
     fn apply_text(&self) {
@@ -422,53 +421,56 @@ impl RichTextLabel {
         self.invalidate_geometry();
     }
 
-    fn request_emojis(&self) {
+    fn resolve_cached_emojis(&self) -> Vec<i64> {
+        let imp = self.imp();
+        let Some(session) = imp.session.borrow().clone() else {
+            return Vec::new();
+        };
+
+        let emojis = imp.emojis.borrow();
+        let mut textures = imp.textures.borrow_mut();
+        let mut missing = Vec::new();
+
+        for span in emojis.iter() {
+            if textures.contains_key(&span.id) || missing.contains(&span.id) {
+                continue;
+            }
+
+            if let Some(texture) = session.custom_emoji_texture(span.id) {
+                textures.insert(span.id, texture);
+            } else {
+                missing.push(span.id);
+            }
+        }
+
+        missing
+    }
+
+    fn request_emojis(&self, ids: Vec<i64>) {
         let imp = self.imp();
         let Some(session) = imp.session.borrow().clone() else {
             return;
         };
         let session_generation = imp.session_generation.get();
 
-        let mut ids_to_load = Vec::new();
-        {
-            let emojis = imp.emojis.borrow();
-            let textures = imp.textures.borrow();
-            let mut loading = imp.loading_emojis.borrow_mut();
-            for span in emojis.iter() {
-                let loading_key = (session_generation, span.id);
-                if textures.contains_key(&span.id) || !loading.insert(loading_key) {
-                    continue;
-                }
-                ids_to_load.push(span.id);
-            }
-        }
-
-        if ids_to_load.is_empty() {
-            return;
-        }
-
-        let client_id = session.client_().id();
-        for id in ids_to_load {
+        for id in ids {
+            let receiver = session.request_custom_emoji(id);
             let weak = self.downgrade();
-            let session = session.clone();
             utils::spawn(async move {
-                let texture = fetch_custom_emoji(session, client_id, id).await;
+                let texture = receiver.recv().await.ok().flatten();
                 let Some(obj) = weak.upgrade() else {
                     return;
                 };
                 let imp = obj.imp();
-                imp.loading_emojis
-                    .borrow_mut()
-                    .remove(&(session_generation, id));
-
-                let Some(texture) = texture else {
-                    return;
-                };
                 if imp.session_generation.get() != session_generation
                     || !imp.emojis.borrow().iter().any(|span| span.id == id)
                 {
                     return;
                 }
+
+                let Some(texture) = texture else {
+                    return;
+                };
 
                 imp.textures.borrow_mut().insert(id, texture);
                 obj.rebuild_attributes();
@@ -964,43 +966,6 @@ fn fill_rounded_rect(
     builder.add_rounded_rect(&rounded);
     let path = builder.to_path();
     snapshot.append_fill(&path, gsk::FillRule::Winding, color);
-}
-
-async fn fetch_custom_emoji(
-    session: model::ClientStateSession,
-    client_id: i32,
-    id: i64,
-) -> Option<gdk::Texture> {
-    let sticker = match tdlib::functions::get_custom_emoji_stickers(vec![id], client_id).await {
-        Ok(tdlib::enums::Stickers::Stickers(data)) => data.stickers.into_iter().next(),
-        Err(e) => {
-            log::debug!("Failed to get custom emoji {id}: {e:?}");
-            None
-        }
-    }?;
-
-    let file = sticker
-        .thumbnail
-        .map(|thumbnail| thumbnail.file)
-        .unwrap_or(sticker.sticker);
-    let file = if file.local.is_downloading_completed {
-        file
-    } else {
-        match session.download_file(file.id).await {
-            Ok(file) => file,
-            Err(e) => {
-                log::debug!("Failed to download custom emoji {id}: {e:?}");
-                return None;
-            }
-        }
-    };
-
-    let path = file.local.path;
-    let result = gio::spawn_blocking(move || gdk::Texture::from_filename(&path))
-        .await
-        .ok()?
-        .ok()?;
-    Some(result)
 }
 
 fn append_reveal_gradient(

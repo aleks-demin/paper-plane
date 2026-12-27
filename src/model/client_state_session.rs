@@ -7,13 +7,15 @@ use glib::clone;
 use glib::prelude::*;
 use glib::subclass::prelude::*;
 use glib::Properties;
-use gtk::glib;
+use gtk::{gdk, gio, glib};
 
 use crate::model;
 use crate::types::ChatId;
 use crate::types::SecretChatId;
 use crate::types::UserId;
 use crate::utils;
+
+const CUSTOM_EMOJI_CACHE_LIMIT: usize = 512;
 
 mod imp {
     use super::*;
@@ -28,6 +30,9 @@ mod imp {
         pub(super) secret_chats: RefCell<HashMap<i32, model::SecretChat>>,
         pub(super) downloading_files:
             RefCell<HashMap<i32, Vec<async_channel::Sender<tdlib::types::File>>>>,
+        pub(super) custom_emoji_textures: RefCell<HashMap<i64, gdk::Texture>>,
+        pub(super) custom_emoji_waiters:
+            RefCell<HashMap<i64, Vec<async_channel::Sender<Option<gdk::Texture>>>>>,
 
         #[property(get, set, construct_only)]
         pub(super) client: glib::WeakRef<model::Client>,
@@ -147,6 +152,105 @@ impl ClientStateSession {
         self.imp()
             .media_manager
             .get_or_init(|| model::MediaManager::new(self))
+    }
+
+    /// Returns the cached texture of the given custom emoji, if it has already
+    /// been loaded.
+    pub(crate) fn custom_emoji_texture(&self, id: i64) -> Option<gdk::Texture> {
+        self.imp()
+            .custom_emoji_textures
+            .borrow()
+            .get(&id)
+            .cloned()
+    }
+
+    /// Requests the texture of the given custom emoji. If it is not cached
+    /// yet, a single load is started and all callers wait on the same result.
+    pub(crate) fn request_custom_emoji(
+        &self,
+        id: i64,
+    ) -> async_channel::Receiver<Option<gdk::Texture>> {
+        let (sender, receiver) = async_channel::unbounded();
+
+        if let Some(texture) = self.custom_emoji_texture(id) {
+            let _ = sender.try_send(Some(texture));
+            return receiver;
+        }
+
+        let start_load = {
+            let mut waiters = self.imp().custom_emoji_waiters.borrow_mut();
+            match waiters.entry(id) {
+                Entry::Occupied(mut entry) => {
+                    entry.get_mut().push(sender);
+                    false
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(vec![sender]);
+                    true
+                }
+            }
+        };
+
+        if start_load {
+            let session = self.clone();
+            utils::spawn(async move {
+                let result = session.load_custom_emoji(id).await;
+
+                if let Some(texture) = result.as_ref() {
+                    let mut textures = session.imp().custom_emoji_textures.borrow_mut();
+                    if textures.len() >= CUSTOM_EMOJI_CACHE_LIMIT {
+                        textures.clear();
+                    }
+                    textures.insert(id, texture.clone());
+                }
+
+                let waiters = session
+                    .imp()
+                    .custom_emoji_waiters
+                    .borrow_mut()
+                    .remove(&id)
+                    .unwrap_or_default();
+                for waiter in waiters {
+                    let _ = waiter.send(result.clone()).await;
+                }
+            });
+        }
+
+        receiver
+    }
+
+    async fn load_custom_emoji(&self, id: i64) -> Option<gdk::Texture> {
+        let client_id = self.client_().id();
+        let sticker = match tdlib::functions::get_custom_emoji_stickers(vec![id], client_id).await {
+            Ok(tdlib::enums::Stickers::Stickers(data)) => data.stickers.into_iter().next(),
+            Err(e) => {
+                log::debug!("Failed to get custom emoji {id}: {e:?}");
+                return None;
+            }
+        }?;
+
+        let file = sticker
+            .thumbnail
+            .map(|thumbnail| thumbnail.file)
+            .unwrap_or(sticker.sticker);
+        let file = if file.local.is_downloading_completed {
+            file
+        } else {
+            match self.download_file(file.id).await {
+                Ok(file) => file,
+                Err(e) => {
+                    log::debug!("Failed to download custom emoji {id}: {e:?}");
+                    return None;
+                }
+            }
+        };
+
+        let path = file.local.path;
+        let result = gio::spawn_blocking(move || gdk::Texture::from_filename(&path))
+            .await
+            .ok()?
+            .ok()?;
+        Some(result)
     }
 
     /// Returns the `model::Chat` of the specified id, if present.
