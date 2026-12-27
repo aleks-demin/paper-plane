@@ -297,24 +297,43 @@ impl ClientManager {
     }
 
     fn start_tdlib_thread(&self) {
-        let (sender, receiver) = async_channel::unbounded();
+        let (sender, receiver) =
+            async_channel::bounded::<(tdlib::enums::Update, ClientId, async_channel::Sender<()>)>(
+                1,
+            );
         glib::spawn_future_local(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                while let Ok((update, client_id)) = receiver.recv().await {
+                while let Ok((update, client_id, done)) = receiver.recv().await {
                     obj.handle_update(update, client_id);
+                    let _ = done.send(()).await;
                 }
             }
         ));
 
         thread::spawn(move || loop {
-            if let Some((update, client_id)) = tdlib::receive() {
-                glib::spawn_future(clone!(
-                    #[strong]
-                    sender,
-                    async move { _ = sender.send((update, client_id)).await }
-                ));
+            // `receive` returns `None` on timeouts and on responses, which are
+            // delivered to the waiting request future internally.
+            let Some((update, client_id)) = tdlib::receive() else {
+                continue;
+            };
+
+            let (done_sender, done_receiver) = async_channel::bounded(1);
+
+            // TDLib requires updates and responses to be handled in the
+            // order they are received. Wait for the main context to handle
+            // this update before receiving the next event, otherwise a
+            // request response may be processed before a preceding update.
+            if sender
+                .send_blocking((update, client_id, done_sender))
+                .is_err()
+            {
+                break;
+            }
+
+            if done_receiver.recv_blocking().is_err() {
+                break;
             }
         });
     }
