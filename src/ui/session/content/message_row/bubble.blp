@@ -21,7 +21,11 @@ template $PaplMessageBubble {
 
         Adw.Bin message_reply_bin {}
 
-        Adw.Bin prefix_bin {}
+        Stack body_stack {
+          hhomogeneous: false;
+          vhomogeneous: false;
+          interpolate-size: false;
+        }
       }
 
       [overlay]
@@ -31,8 +35,10 @@ template $PaplMessageBubble {
       }
     }
 
-    Adw.Bin suffix_bin {
-      overflow: hidden;
+    Stack suffix_stack {
+      hhomogeneous: false;
+      vhomogeneous: false;
+      interpolate-size: false;
     }
 
     $PaplMessageCaption message_caption {

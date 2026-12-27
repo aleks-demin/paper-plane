@@ -7,7 +7,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
-use ui::MessageBaseExt;
+use ui::MessageBodyExt;
 
 use super::FileStatus;
 use super::MediaDownloadButton;
@@ -17,6 +17,7 @@ use crate::model::MediaType;
 use crate::rich_text;
 use crate::ui;
 use crate::ui::session::playback_manager;
+use crate::utils;
 
 mod imp {
     use super::*;
@@ -37,8 +38,6 @@ mod imp {
         pub(super) playback: RefCell<Option<playback_manager::PlaybackManager>>,
         pub(super) loader: MediaLoader,
         #[template_child]
-        pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
-        #[template_child]
         pub(super) waveform: TemplateChild<ui::Waveform>,
         #[template_child]
         pub(super) duration_label: TemplateChild<gtk::Label>,
@@ -54,7 +53,7 @@ mod imp {
     impl ObjectSubclass for MessageVoiceNote {
         const NAME: &'static str = "PaplMessageVoiceNote";
         type Type = super::MessageVoiceNote;
-        type ParentType = ui::MessageBase;
+        type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
             Self::bind_template(klass);
@@ -126,19 +125,19 @@ mod imp {
                     manager.stop();
                 }
             }
+            utils::unparent_children(&*obj);
         }
     }
 
     impl WidgetImpl for MessageVoiceNote {}
-    impl ui::MessageBaseImpl for MessageVoiceNote {}
 }
 
 glib::wrapper! {
     pub(crate) struct MessageVoiceNote(ObjectSubclass<imp::MessageVoiceNote>)
-        @extends gtk::Widget, ui::MessageBase;
+        @extends gtk::Widget;
 }
 
-impl MessageBaseExt for MessageVoiceNote {
+impl MessageBodyExt for MessageVoiceNote {
     type Message = model::Message;
 
     fn set_message(&self, message: &Self::Message) {
@@ -154,9 +153,9 @@ impl MessageBaseExt for MessageVoiceNote {
             old_message.disconnect(handler_id);
         }
 
-        imp.message_bubble.update_from_message(message, true);
-        imp.message_bubble.add_message_caption_class("caption");
-        imp.message_bubble.add_message_caption_class("dim-label");
+        let bubble = utils::ancestor::<_, ui::MessageBubble>(self);
+        bubble.add_message_caption_class("caption");
+        bubble.add_message_caption_class("dim-label");
 
         // Update the message.
         let handler_id = message.connect_content_notify(clone!(
@@ -171,6 +170,26 @@ impl MessageBaseExt for MessageVoiceNote {
 
         imp.message.set(Some(message));
         self.notify("message");
+    }
+
+    fn clear(&self) {
+        let imp = self.imp();
+
+        if let Some(old_message) = imp.message.upgrade() {
+            if let Some(handler_id) = imp.handler_id.take() {
+                old_message.disconnect(handler_id);
+            }
+        }
+        if let (Some(manager), Some(path)) = (self.playback_manager(), self.media_path()) {
+            if manager.is_current(&path) {
+                manager.stop();
+            }
+        }
+        self.disconnect_progress_handlers();
+        self.reset_playback_ui();
+        imp.playback.replace(None);
+        imp.play_when_downloaded.set(false);
+        imp.message.set(None);
     }
 }
 
@@ -201,7 +220,7 @@ impl MessageVoiceNote {
                 imp.waveform.set_waveform(&voice_note.waveform);
                 imp.duration_label
                     .set_text(&format_duration(voice_note.duration));
-                imp.message_bubble
+                utils::ancestor::<_, ui::MessageBubble>(self)
                     .set_rich_text(rich_text::parse(&td_message.caption));
 
                 imp.play_when_downloaded.set(false);

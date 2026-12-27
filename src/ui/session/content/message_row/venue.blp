@@ -1,41 +1,37 @@
 using Gtk 4.0;
 using Gdk 4.0;
 
-template $PaplMessageVenue : $PaplMessageBase {
+template $PaplMessageVenue {
   layout-manager: BinLayout {};
 
-  $PaplMessageBubble message_bubble {
-    styles ["venue"]
-
-    prefix: Overlay {
-      $PaplMap map {
-        GestureClick {
-          pressed => $on_map_gesture_click_pressed() swapped;
-        }
-
-        cursor: Gdk.Cursor {
-          name: "hand2";
-        };
-        name: "map";
-        overflow: "hidden";
-        interactive: false;
-        license-position: TopRight;
+  Overlay {
+    $PaplMap map {
+      GestureClick {
+        pressed => $on_map_gesture_click_pressed() swapped;
       }
-    };
 
-    suffix: Box {
-      styles ["suffix"]
+      cursor: Gdk.Cursor {
+        name: "hand2";
+      };
+      name: "map";
+      overflow: "hidden";
+      interactive: false;
+      license-position: TopRight;
+    }
+  }
 
-      orientation: vertical;
-      spacing: 3;
+  Box suffix_box {
+    styles ["suffix"]
 
-      Label title_label {
-        xalign: 0.0;
+    orientation: vertical;
+    spacing: 3;
 
-        styles [
-          "heading",
-        ]
-      }
-    };
+    Label title_label {
+      xalign: 0.0;
+
+      styles [
+        "heading",
+      ]
+    }
   }
 }

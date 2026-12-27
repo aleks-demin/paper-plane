@@ -210,6 +210,16 @@ glib::wrapper! {
 }
 
 impl MessageReactions {
+    pub(crate) fn clear(&self) {
+        let imp = self.imp();
+
+        if let Some(binding) = imp.reactions_binding.take() {
+            binding.unwatch();
+        }
+        imp.message.set(None);
+        self.set_reactions(model::BoxedMessageReactions::default());
+    }
+
     pub(crate) fn set_message(&self, message: glib::Object) {
         let imp = self.imp();
 

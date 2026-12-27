@@ -128,6 +128,14 @@ glib::wrapper! {
 }
 
 impl Sticker {
+    /// Stops playback and drops the currently loaded sticker child.
+    pub(crate) fn reset(&self) {
+        let imp = self.imp();
+        imp.file_id.set(0);
+        *imp.pending_download.borrow_mut() = None;
+        self.set_child(None);
+    }
+
     pub(crate) fn update_sticker(
         &self,
         sticker: tdlib::types::Sticker,

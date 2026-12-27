@@ -18,7 +18,7 @@ use crate::model;
 use crate::model::MediaType;
 use crate::rich_text;
 use crate::ui;
-use crate::ui::MessageBaseExt;
+use crate::ui::MessageBodyExt;
 use crate::utils;
 
 mod imp {
@@ -37,8 +37,6 @@ mod imp {
         pub(super) pending_thumbnail_file_id: Cell<i32>,
         pub(super) loader: super::super::MediaLoader,
         #[template_child]
-        pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
-        #[template_child]
         pub(super) file_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub(super) click: TemplateChild<gtk::GestureClick>,
@@ -56,7 +54,7 @@ mod imp {
     impl ObjectSubclass for MessageDocument {
         const NAME: &'static str = "PaplMessageDocument";
         type Type = super::MessageDocument;
-        type ParentType = ui::MessageBase;
+        type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -110,6 +108,7 @@ mod imp {
             if let Some(handler_id) = self.loader_handler_id.borrow_mut().take() {
                 self.loader.disconnect(handler_id);
             }
+            utils::unparent_children(&*self.obj());
         }
     }
 
@@ -120,15 +119,14 @@ mod imp {
             self.obj().maybe_download_thumbnail();
         }
     }
-    impl ui::MessageBaseImpl for MessageDocument {}
 }
 
 glib::wrapper! {
     pub(crate) struct MessageDocument(ObjectSubclass<imp::MessageDocument>)
-        @extends gtk::Widget, ui::MessageBase;
+        @extends gtk::Widget;
 }
 
-impl ui::MessageBaseExt for MessageDocument {
+impl ui::MessageBodyExt for MessageDocument {
     type Message = model::Message;
 
     fn set_message(&self, message: &Self::Message) {
@@ -144,8 +142,6 @@ impl ui::MessageBaseExt for MessageDocument {
             binding.unwatch();
         }
 
-        imp.message_bubble.update_from_message(message, false);
-
         let handler_id = message.connect_content_notify(clone!(
             #[weak(rename_to = obj)]
             self,
@@ -159,6 +155,23 @@ impl ui::MessageBaseExt for MessageDocument {
         self.update_document(message);
 
         self.notify("message");
+    }
+
+    fn clear(&self) {
+        let imp = self.imp();
+
+        let mut bindings = imp.bindings.borrow_mut();
+        while let Some(binding) = bindings.pop() {
+            binding.unwatch();
+        }
+        if let Some(old_message) = imp.message.upgrade() {
+            if let Some(handler_id) = imp.handler_id.take() {
+                old_message.disconnect(handler_id);
+            }
+        }
+        imp.pending_thumbnail_file_id.set(0);
+        self.disconnect_click_handler();
+        imp.message.set(None);
     }
 }
 
@@ -177,6 +190,7 @@ impl MessageDocument {
             return;
         };
         let session = message.chat_().session_();
+        let message_id = message.id();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -185,9 +199,16 @@ impl MessageDocument {
             session,
             async move {
                 if let Ok(file) = session.download_file(file_id).await {
-                    obj.imp()
-                        .file_thumbnail_picture
-                        .set_filename(Some(file.local.path.as_str()));
+                    if obj
+                        .imp()
+                        .message
+                        .upgrade()
+                        .is_some_and(|message| message.id() == message_id)
+                    {
+                        obj.imp()
+                            .file_thumbnail_picture
+                            .set_filename(Some(file.local.path.as_str()));
+                    }
                 }
             }
         ));
@@ -198,7 +219,8 @@ impl MessageDocument {
             let imp = self.imp();
 
             let message_text = rich_text::parse(&data.caption);
-            imp.message_bubble.set_rich_text(message_text);
+            let bubble = utils::ancestor::<_, ui::MessageBubble>(self);
+            bubble.set_rich_text(message_text);
 
             imp.file_name_label.set_label(&data.document.file_name);
 

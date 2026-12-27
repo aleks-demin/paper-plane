@@ -16,7 +16,7 @@ use crate::rich_text;
 use crate::rich_text::RichText;
 use crate::ui;
 use crate::ui::MediaViewer;
-use crate::ui::MessageBaseExt;
+use crate::ui::MessageBodyExt;
 use crate::ui::ViewerEntry;
 use crate::utils;
 
@@ -62,7 +62,7 @@ mod imp {
     impl ObjectSubclass for MessageSponsored {
         const NAME: &'static str = "PaplMessageSponsored";
         type Type = super::MessageSponsored;
-        type ParentType = ui::MessageBase;
+        type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -114,18 +114,21 @@ mod imp {
                 }
             ));
         }
+
+        fn dispose(&self) {
+            utils::unparent_children(&*self.obj());
+        }
     }
 
     impl WidgetImpl for MessageSponsored {}
-    impl ui::MessageBaseImpl for MessageSponsored {}
 }
 
 glib::wrapper! {
     pub(crate) struct MessageSponsored(ObjectSubclass<imp::MessageSponsored>)
-        @extends gtk::Widget, ui::MessageBase;
+        @extends gtk::Widget;
 }
 
-impl ui::MessageBaseExt for MessageSponsored {
+impl ui::MessageBodyExt for MessageSponsored {
     type Message = model::SponsoredMessage;
 
     fn set_message(&self, message: &Self::Message) {
@@ -254,9 +257,36 @@ impl ui::MessageBaseExt for MessageSponsored {
 
         self.notify("message");
     }
+
+    fn clear(&self) {
+        let imp = self.imp();
+
+        let generation = imp.background_generation.get() + 1;
+        imp.background_generation.set(generation);
+        imp.background_picture.set_paintable(gdk::Paintable::NONE);
+        imp.background_picture.set_visible(false);
+
+        if let Some(tile) = imp.media_tile.borrow_mut().take() {
+            tile.unparent();
+        }
+        imp.media_clamp.set_visible(false);
+        imp.title_label.set_label("");
+        imp.title_label.set_visible(false);
+        imp.action_button.set_label("");
+        imp.action_button.set_visible(false);
+        imp.message_caption.set_rich_text(RichText::default());
+        imp.message_caption.set_visible(false);
+        imp.message_caption.set_session(None);
+        self.set_accent(None);
+        imp.message.set(None);
+    }
 }
 
 impl MessageSponsored {
+    fn message_bubble(&self) -> ui::MessageBubble {
+        utils::ancestor::<_, ui::MessageBubble>(self)
+    }
+
     fn open_sponsor_message(&self) {
         let Some(message) = self.imp().message.upgrade() else {
             return;
@@ -284,7 +314,7 @@ impl MessageSponsored {
         let imp = self.imp();
 
         if let Some(old_class) = imp.sponsored_accent_class.take() {
-            imp.card.remove_css_class(&old_class);
+            self.message_bubble().set_sponsored_accent_class(None);
             imp.action_button.remove_css_class(&old_class);
         }
 
@@ -294,7 +324,7 @@ impl MessageSponsored {
         let index = accent_color_id.unsigned_abs() as usize % SPONSORED_ACCENT_CLASSES.len();
         let class = SPONSORED_ACCENT_CLASSES[index];
 
-        imp.card.add_css_class(class);
+        self.message_bubble().set_sponsored_accent_class(Some(class));
         imp.action_button.add_css_class(class);
         imp.sponsored_accent_class.replace(Some(class.into()));
     }

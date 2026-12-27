@@ -1,11 +1,7 @@
 using Gtk 4.0;
 
-template $PaplMessagePhoto : $PaplMessageBase {
+template $PaplMessagePhoto {
   layout-manager: BinLayout {};
 
-  $PaplMessageBubble message_bubble {
-    styles ["media"]
-
-    prefix: $PaplMediaTile media_tile {};
-  }
+  $PaplMediaTile media_tile {}
 }

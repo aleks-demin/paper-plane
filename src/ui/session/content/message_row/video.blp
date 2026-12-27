@@ -1,12 +1,8 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplMessageVideo : $PaplMessageBase {
+template $PaplMessageVideo {
   layout-manager: BinLayout {};
 
-  $PaplMessageBubble message_bubble {
-    styles ["media"]
-
-    prefix: Adw.Bin media_bin {};
-  }
+  Adw.Bin media_bin {}
 }

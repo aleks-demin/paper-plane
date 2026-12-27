@@ -1,11 +1,7 @@
 using Gtk 4.0;
 
-template $PaplMessageMediaAlbum : $PaplMessageBase {
+template $PaplMessageMediaAlbum {
   layout-manager: BinLayout {};
 
-  $PaplMessageBubble message_bubble {
-    styles ["media"]
-
-    prefix: $PaplMediaAlbumGrid grid {};
-  }
+  $PaplMediaAlbumGrid grid {}
 }

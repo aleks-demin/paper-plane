@@ -1,6 +1,6 @@
 mod album_layout;
 mod animation_tile;
-mod base;
+mod body;
 mod bubble;
 mod caption;
 mod document;
@@ -26,7 +26,8 @@ mod venue;
 mod video;
 mod voice;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 
 use adw::prelude::*;
@@ -38,9 +39,7 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 pub(crate) use self::animation_tile::AnimationTile;
-pub(crate) use self::base::MessageBase;
-pub(crate) use self::base::MessageBaseExt;
-pub(crate) use self::base::MessageBaseImpl;
+pub(crate) use self::body::MessageBodyExt;
 pub(crate) use self::bubble::MessageBubble;
 pub(crate) use self::document::MessageDocument;
 pub(crate) use self::document::StatusIndicator as MessageDocumentStatusIndicator;
@@ -71,6 +70,89 @@ use crate::utils;
 
 const AVATAR_SIZE: i32 = 32;
 const SPACING: i32 = 6;
+const BODY_CACHE_LIMIT: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ContentKind {
+    Text,
+    Photo,
+    Video,
+    Document,
+    Voice,
+    Location,
+    Venue,
+    MediaAlbum,
+    Sticker,
+    Sponsored,
+}
+
+impl ContentKind {
+    fn from_message(message: &glib::Object) -> Self {
+        use tdlib::enums::MessageContent::*;
+
+        let Some(message) = message.downcast_ref::<model::Message>() else {
+            return Self::Sponsored;
+        };
+
+        if message.media_album().is_some_and(|album| album.len() >= 2) {
+            return Self::MediaAlbum;
+        }
+
+        match message.content().0 {
+            MessageAnimation(_) | MessageVideo(_) => Self::Video,
+            MessageAnimatedEmoji(data)
+                if data
+                    .animated_emoji
+                    .sticker
+                    .clone()
+                    .map(|s| {
+                        matches!(
+                            s.format,
+                            tdlib::enums::StickerFormat::Webp
+                                | tdlib::enums::StickerFormat::Tgs
+                                | tdlib::enums::StickerFormat::Webm
+                        )
+                    })
+                    .unwrap_or_default() =>
+            {
+                Self::Sticker
+            }
+            MessageLocation(_) => Self::Location,
+            MessagePhoto(_) => Self::Photo,
+            MessageSticker(data)
+                if matches!(
+                    data.sticker.format,
+                    tdlib::enums::StickerFormat::Webp
+                        | tdlib::enums::StickerFormat::Tgs
+                        | tdlib::enums::StickerFormat::Webm
+                ) =>
+            {
+                Self::Sticker
+            }
+            MessageDocument(_) => Self::Document,
+            MessageVoiceNote(_) => Self::Voice,
+            MessageVenue(_) => Self::Venue,
+            _ => Self::Text,
+        }
+    }
+
+    fn type_class(self) -> Option<&'static str> {
+        match self {
+            Self::Text => Some("text"),
+            Self::Photo | Self::Video | Self::MediaAlbum => Some("media"),
+            Self::Document => Some("document"),
+            Self::Voice => Some("voice"),
+            Self::Location => Some("location"),
+            Self::Venue => Some("venue"),
+            Self::Sticker => Some("sticker"),
+            Self::Sponsored => Some("sponsored"),
+        }
+    }
+
+    fn hide_sender(self) -> bool {
+        !matches!(self, Self::Text)
+    }
+}
 
 mod imp {
     use super::*;
@@ -80,7 +162,12 @@ mod imp {
     pub(crate) struct Row {
         /// A `model::Message` or `SponsoredMessage`
         pub(super) message: RefCell<Option<glib::Object>>,
-        pub(super) content: RefCell<Option<gtk::Widget>>,
+        pub(super) bubble: RefCell<Option<ui::MessageBubble>>,
+        pub(super) bodies: RefCell<HashMap<ContentKind, gtk::Widget>>,
+        pub(super) suffixes: RefCell<HashMap<ContentKind, gtk::Widget>>,
+        pub(super) body_lru: RefCell<VecDeque<ContentKind>>,
+        pub(super) current_kind: Cell<Option<ContentKind>>,
+        pub(super) content_message: RefCell<Option<glib::Object>>,
         pub(super) avatar: RefCell<Option<ui::Avatar>>,
         /// The signal handler ids of the `can_be_*` properties of the current
         /// message, which are used to update the actions when the properties
@@ -90,6 +177,10 @@ mod imp {
         /// current message's chat, which is used to update the actions when
         /// the chat's reaction settings change.
         pub(super) chat_properties_handler_id: RefCell<Option<glib::SignalHandlerId>>,
+        #[template_child]
+        pub(super) right_click: TemplateChild<gtk::GestureClick>,
+        #[template_child]
+        pub(super) right_long_press: TemplateChild<gtk::GestureLongPress>,
     }
 
     #[glib::object_subclass]
@@ -104,6 +195,9 @@ mod imp {
 
             klass.install_action("message-row.reply", None, move |widget, _, _| {
                 widget.reply()
+            });
+            klass.install_action("message-row.open", None, move |widget, _, _| {
+                widget.open_active_body()
             });
             klass.install_action("message-row.edit", None, move |widget, _, _| widget.edit());
             klass.install_action("message-row.revoke-delete", None, move |widget, _, _| {
@@ -170,8 +264,17 @@ mod imp {
                 avatar.unparent();
             }
 
-            if let Some(content) = self.content.borrow().as_ref() {
-                content.unparent();
+            for kind in self.bodies.borrow().keys().copied().collect::<Vec<_>>() {
+                if let Some(body) = self.bodies.borrow().get(&kind).cloned() {
+                    clear_body(kind, &body);
+                }
+            }
+            self.bodies.borrow_mut().clear();
+            self.suffixes.borrow_mut().clear();
+
+            if let Some(bubble) = self.bubble.borrow().as_ref() {
+                bubble.clear();
+                bubble.unparent();
             }
         }
     }
@@ -188,16 +291,101 @@ glib::wrapper! {
 impl Row {
     pub(crate) fn new(message: &glib::Object) -> Self {
         let layout_manager = gtk::BoxLayout::builder().spacing(SPACING).build();
-        glib::Object::builder()
+        let obj: Self = glib::Object::builder()
             .property("layout-manager", layout_manager)
-            .property("message", message)
-            .build()
+            .build();
+
+        let bubble: ui::MessageBubble = glib::Object::new();
+        bubble.set_hexpand(true);
+        bubble.set_valign(gtk::Align::Start);
+        bubble.insert_before(&obj, gtk::Widget::NONE);
+        obj.imp().bubble.replace(Some(bubble));
+
+        obj.set_message(message.clone());
+        obj
     }
 
     #[template_callback]
     fn on_released(&self, n_press: i32, _x: f64, _y: f64) {
         if n_press == 2 && self.can_reply_to_message() {
             self.reply();
+        }
+    }
+
+    #[template_callback]
+    fn on_right_click_pressed(&self) {
+        self.imp()
+            .right_click
+            .set_state(gtk::EventSequenceState::Claimed);
+    }
+
+    #[template_callback]
+    fn on_pressed(&self, _n_press: i32, x: f64, y: f64) {
+        self.show_message_menu(x as i32, y as i32);
+    }
+
+    #[template_callback]
+    fn on_long_pressed(&self, x: f64, y: f64) {
+        self.imp()
+            .right_long_press
+            .set_state(gtk::EventSequenceState::Claimed);
+        self.show_message_menu(x as i32, y as i32);
+    }
+
+    fn show_message_menu(&self, x: i32, y: i32) {
+        self.prepare_message_menu();
+
+        let Some(chat_history) = self
+            .ancestor(ui::ChatHistory::static_type())
+            .and_downcast::<ui::ChatHistory>()
+        else {
+            return;
+        };
+        let menu = chat_history.message_menu(self);
+
+        menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x, y, 0, 0)));
+        menu.unparent();
+        menu.set_parent(self);
+        menu.popup();
+    }
+
+    fn bubble(&self) -> ui::MessageBubble {
+        self.imp().bubble.borrow().clone().unwrap()
+    }
+
+    fn clear_content(&self) {
+        let imp = self.imp();
+
+        if let Some(kind) = imp.current_kind.take() {
+            if let Some(body) = imp.bodies.borrow().get(&kind).cloned() {
+                clear_body(kind, &body);
+            }
+        }
+        self.bubble().clear();
+        imp.content_message.replace(None);
+    }
+
+    fn open_active_body(&self) {
+        let imp = self.imp();
+        let Some(kind) = imp.current_kind.get() else {
+            return;
+        };
+        let Some(body) = imp.bodies.borrow().get(&kind).cloned() else {
+            return;
+        };
+
+        match kind {
+            ContentKind::Location => {
+                if let Some(body) = body.downcast_ref::<ui::MessageLocation>() {
+                    body.open();
+                }
+            }
+            ContentKind::Venue => {
+                if let Some(body) = body.downcast_ref::<ui::MessageVenue>() {
+                    body.open();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -602,12 +790,8 @@ impl Row {
     }
 
     fn copy_text(&self) {
-        let label = self
-            .imp()
-            .content
-            .borrow()
-            .as_ref()
-            .and_then(|content| find_message_caption(content));
+        let bubble = self.bubble();
+        let label = find_message_caption(bubble.upcast_ref::<gtk::Widget>());
 
         let Some(label) = label else {
             return;
@@ -644,6 +828,14 @@ impl Row {
             self.action_set_enabled("message-row.react-menu", false);
         }
 
+        self.action_set_enabled(
+            "message-row.open",
+            matches!(
+                self.imp().current_kind.get(),
+                Some(ContentKind::Location | ContentKind::Venue)
+            ),
+        );
+
         if let Some(sponsored_message) = self.message().downcast_ref::<model::SponsoredMessage>() {
             self.action_set_enabled("message-row.report", sponsored_message.can_be_reported());
         } else {
@@ -652,124 +844,241 @@ impl Row {
     }
 
     fn update_content(&self, message: glib::Object) {
-        use tdlib::enums::MessageContent::*;
+        let imp = self.imp();
+        let kind = ContentKind::from_message(&message);
+        let same_kind = imp.current_kind.get() == Some(kind);
+        let same_message = imp.content_message.borrow().as_ref() == Some(&message);
+        let bubble = self.bubble();
 
         let is_outgoing = if let Some(message_) = message.downcast_ref::<model::Message>() {
             // Do not mark channel messages as outgoing
-            let is_outgoing = match message_.chat_().chat_type() {
+            match message_.chat_().chat_type() {
                 model::ChatType::Supergroup(data) if data.is_channel() => false,
                 _ => message_.is_outgoing(),
-            };
-
-            if message_.media_album().is_some_and(|album| album.len() >= 2) {
-                // The message represents a media album, which is displayed as
-                // a grid of tiles instead of as its individual content.
-                self.update_specific_content::<_, ui::MessageMediaAlbum>(message_);
-            } else {
-                match message_.content().0 {
-                    MessageAnimation(_) | MessageVideo(_) => {
-                        self.update_specific_content::<_, ui::MessageVideo>(message_);
-                    }
-                    MessageAnimatedEmoji(data)
-                        if data
-                            .animated_emoji
-                            .sticker
-                            .clone()
-                            .map(|s| {
-                                matches!(
-                                    s.format,
-                                    tdlib::enums::StickerFormat::Webp
-                                        | tdlib::enums::StickerFormat::Tgs
-                                        | tdlib::enums::StickerFormat::Webm
-                                )
-                            })
-                            .unwrap_or_default() =>
-                    {
-                        self.update_specific_content::<_, ui::MessageSticker>(message_);
-                    }
-                    MessageLocation(_) => {
-                        self.update_specific_content::<_, ui::MessageLocation>(message_);
-                    }
-                    MessagePhoto(_) => {
-                        self.update_specific_content::<_, ui::MessagePhoto>(message_);
-                    }
-                    MessageSticker(data)
-                        if matches!(
-                            data.sticker.format,
-                            tdlib::enums::StickerFormat::Webp
-                                | tdlib::enums::StickerFormat::Tgs
-                                | tdlib::enums::StickerFormat::Webm
-                        ) =>
-                    {
-                        self.update_specific_content::<_, ui::MessageSticker>(message_);
-                    }
-                    MessageDocument(_) => {
-                        self.update_specific_content::<_, ui::MessageDocument>(message_);
-                    }
-                    MessageVoiceNote(_) => {
-                        self.update_specific_content::<_, ui::MessageVoiceNote>(message_);
-                    }
-                    MessageVenue(_) => {
-                        self.update_specific_content::<_, ui::MessageVenue>(message_);
-                    }
-                    _ => {
-                        self.update_specific_content::<_, ui::MessageText>(message_);
-                    }
-                }
             }
-
-            is_outgoing
-        } else if let Some(sponsored_message) = message.downcast_ref::<model::SponsoredMessage>() {
-            self.update_specific_content::<_, ui::MessageSponsored>(sponsored_message);
-            false
         } else {
             false
         };
 
-        let content_ref = self.imp().content.borrow();
-        let content = content_ref.as_ref().unwrap();
+        if same_kind && same_message {
+            // The message is unchanged, but the way it is displayed may have
+            // changed, e.g. when it became the representative of a media
+            // album with a second member.
+            if let Some(body) = imp.bodies.borrow().get(&kind).cloned() {
+                set_body_message(kind, &body, &message);
+            }
+            return;
+        }
+
+        if let Some(old_kind) = imp.current_kind.take() {
+            if let Some(old_body) = imp.bodies.borrow().get(&old_kind).cloned() {
+                clear_body(old_kind, &old_body);
+            }
+        }
+        bubble.clear();
+
+        let body = self.get_or_create_body(kind, &bubble);
+
+        if let Some(message) = message.downcast_ref::<model::Message>() {
+            bubble.update_from_message(message, kind.hide_sender());
+        }
+        bubble.set_type_class(kind.type_class());
+
+        set_body_message(kind, &body, &message);
+        bubble.body_stack().set_visible_child(&body);
+
+        let suffix = imp.suffixes.borrow().get(&kind).cloned();
+        let suffix_stack = bubble.suffix_stack();
+        if let Some(suffix) = suffix {
+            suffix_stack.set_visible(true);
+            suffix_stack.set_visible_child(&suffix);
+        } else {
+            suffix_stack.set_visible(false);
+        }
+
+        imp.current_kind.set(Some(kind));
+        imp.content_message.replace(Some(message));
 
         if is_outgoing {
-            content.set_halign(gtk::Align::End);
+            bubble.set_halign(gtk::Align::End);
         } else {
-            content.set_halign(gtk::Align::Start);
+            bubble.set_halign(gtk::Align::Start);
         }
     }
 
-    fn update_specific_content<M, B>(&self, message: &M)
-    where
-        B: MessageBaseExt<Message = M>,
-    {
-        let mut content_ref = self.imp().content.borrow_mut();
-        match content_ref.as_ref().and_then(|c| c.downcast_ref::<B>()) {
-            Some(content) => {
-                content.set_message(message);
+    fn get_or_create_body(&self, kind: ContentKind, bubble: &ui::MessageBubble) -> gtk::Widget {
+        let imp = self.imp();
+
+        if let Some(body) = imp.bodies.borrow().get(&kind).cloned() {
+            imp.body_lru.borrow_mut().retain(|k| *k != kind);
+            imp.body_lru.borrow_mut().push_back(kind);
+            return body;
+        }
+
+        log::debug!("Row: creating content body {kind:?}");
+        let body = create_body(kind);
+        body.set_hexpand(true);
+        body.set_valign(gtk::Align::Start);
+
+        if let Some(suffix) = take_body_suffix_widget(kind, &body) {
+            suffix.set_hexpand(true);
+            bubble.suffix_stack().add_child(&suffix);
+            imp.suffixes.borrow_mut().insert(kind, suffix);
+        }
+
+        bubble.body_stack().add_child(&body);
+        imp.bodies.borrow_mut().insert(kind, body.clone());
+        imp.body_lru.borrow_mut().push_back(kind);
+
+        while imp.body_lru.borrow().len() > BODY_CACHE_LIMIT {
+            let evict_kind = imp.body_lru.borrow_mut().pop_front();
+            let Some(evict_kind) = evict_kind else {
+                break;
+            };
+            if imp.current_kind.get() == Some(evict_kind) || evict_kind == kind {
+                imp.body_lru.borrow_mut().push_back(evict_kind);
+                break;
             }
-            None => {
-                if let Some(old_content) = &*content_ref {
-                    old_content.unparent();
+
+            if let Some(evict_body) = imp.bodies.borrow_mut().remove(&evict_kind) {
+                clear_body(evict_kind, &evict_body);
+                bubble.body_stack().remove(&evict_body);
+                if let Some(suffix) = imp.suffixes.borrow_mut().remove(&evict_kind) {
+                    bubble.suffix_stack().remove(&suffix);
                 }
-                log::debug!(
-                    "Row::update_specific_content: creating {}",
-                    std::any::type_name::<B>(),
-                );
-
-                let content = B::new(message);
-                content.set_hexpand(true);
-                content.set_valign(gtk::Align::Start);
-
-                // Insert at the end
-                content.insert_before(self, gtk::Widget::NONE);
-
-                *content_ref = Some(content.upcast());
             }
         }
+
+        body
+    }
+
+    pub(crate) fn clear_message(&self) {
+        self.clear_content();
+
+        let imp = self.imp();
+        let previous = imp.message.replace(None);
+        if let Some(previous) = previous {
+            if let Some(message) = previous.downcast_ref::<model::Message>() {
+                if let Some(handler_id) = imp.chat_properties_handler_id.take() {
+                    message.chat_().disconnect(handler_id);
+                }
+                for handler_id in imp.properties_handler_ids.borrow_mut().drain(..) {
+                    message.disconnect(handler_id);
+                }
+            } else {
+                imp.chat_properties_handler_id.take();
+                imp.properties_handler_ids.borrow_mut().clear();
+            }
+        }
+
+        if let Some(avatar) = imp.avatar.borrow().as_ref() {
+            avatar.set_item(None);
+            avatar.set_custom_text(None);
+        }
+    }
+}
+
+fn create_body(kind: ContentKind) -> gtk::Widget {
+    match kind {
+        ContentKind::Text => <ui::MessageText as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::Photo => <ui::MessagePhoto as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::Video => <ui::MessageVideo as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::Document => <ui::MessageDocument as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::Voice => <ui::MessageVoiceNote as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::Location => <ui::MessageLocation as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::Venue => <ui::MessageVenue as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::MediaAlbum => <ui::MessageMediaAlbum as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::Sticker => <ui::MessageSticker as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::Sponsored => <ui::MessageSponsored as ui::MessageBodyExt>::new().upcast(),
+    }
+}
+
+fn take_body_suffix_widget(kind: ContentKind, body: &gtk::Widget) -> Option<gtk::Widget> {
+    match kind {
+        ContentKind::Location => body
+            .downcast_ref::<ui::MessageLocation>()
+            .and_then(ui::MessageBodyExt::take_suffix_widget),
+        ContentKind::Venue => body
+            .downcast_ref::<ui::MessageVenue>()
+            .and_then(ui::MessageBodyExt::take_suffix_widget),
+        _ => None,
+    }
+}
+
+fn set_body_message(kind: ContentKind, body: &gtk::Widget, message: &glib::Object) {
+    match kind {
+        ContentKind::Text => body
+            .downcast_ref::<ui::MessageText>()
+            .unwrap()
+            .set_message(message.downcast_ref().unwrap()),
+        ContentKind::Photo => body
+            .downcast_ref::<ui::MessagePhoto>()
+            .unwrap()
+            .set_message(message.downcast_ref().unwrap()),
+        ContentKind::Video => body
+            .downcast_ref::<ui::MessageVideo>()
+            .unwrap()
+            .set_message(message.downcast_ref().unwrap()),
+        ContentKind::Document => body
+            .downcast_ref::<ui::MessageDocument>()
+            .unwrap()
+            .set_message(message.downcast_ref().unwrap()),
+        ContentKind::Voice => body
+            .downcast_ref::<ui::MessageVoiceNote>()
+            .unwrap()
+            .set_message(message.downcast_ref().unwrap()),
+        ContentKind::Location => body
+            .downcast_ref::<ui::MessageLocation>()
+            .unwrap()
+            .set_message(message.downcast_ref().unwrap()),
+        ContentKind::Venue => body
+            .downcast_ref::<ui::MessageVenue>()
+            .unwrap()
+            .set_message(message.downcast_ref().unwrap()),
+        ContentKind::MediaAlbum => body
+            .downcast_ref::<ui::MessageMediaAlbum>()
+            .unwrap()
+            .set_message(message.downcast_ref().unwrap()),
+        ContentKind::Sticker => body
+            .downcast_ref::<ui::MessageSticker>()
+            .unwrap()
+            .set_message(message.downcast_ref().unwrap()),
+        ContentKind::Sponsored => body
+            .downcast_ref::<ui::MessageSponsored>()
+            .unwrap()
+            .set_message(message.downcast_ref().unwrap()),
+    }
+}
+
+fn clear_body(kind: ContentKind, body: &gtk::Widget) {
+    match kind {
+        ContentKind::Text => body.downcast_ref::<ui::MessageText>().unwrap().clear(),
+        ContentKind::Photo => body.downcast_ref::<ui::MessagePhoto>().unwrap().clear(),
+        ContentKind::Video => body.downcast_ref::<ui::MessageVideo>().unwrap().clear(),
+        ContentKind::Document => body.downcast_ref::<ui::MessageDocument>().unwrap().clear(),
+        ContentKind::Voice => body.downcast_ref::<ui::MessageVoiceNote>().unwrap().clear(),
+        ContentKind::Location => body
+            .downcast_ref::<ui::MessageLocation>()
+            .unwrap()
+            .clear(),
+        ContentKind::Venue => body.downcast_ref::<ui::MessageVenue>().unwrap().clear(),
+        ContentKind::MediaAlbum => body
+            .downcast_ref::<ui::MessageMediaAlbum>()
+            .unwrap()
+            .clear(),
+        ContentKind::Sticker => body.downcast_ref::<ui::MessageSticker>().unwrap().clear(),
+        ContentKind::Sponsored => body
+            .downcast_ref::<ui::MessageSponsored>()
+            .unwrap()
+            .clear(),
     }
 }
 
 fn find_message_caption(widget: &gtk::Widget) -> Option<ui::MessageCaption> {
     if let Some(label) = widget.downcast_ref::<ui::MessageCaption>() {
-        return Some(label.clone());
+        if label.is_visible() && !label.is_empty() {
+            return Some(label.clone());
+        }
     }
 
     let mut child = widget.first_child();

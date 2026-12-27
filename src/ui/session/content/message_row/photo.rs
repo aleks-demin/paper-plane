@@ -12,8 +12,9 @@ use crate::model;
 use crate::rich_text;
 use crate::ui;
 use crate::ui::MediaViewer;
-use crate::ui::MessageBaseExt;
+use crate::ui::MessageBodyExt;
 use crate::ui::ViewerEntry;
+use crate::utils;
 
 mod imp {
     use super::*;
@@ -25,8 +26,6 @@ mod imp {
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) message: glib::WeakRef<model::Message>,
         #[template_child]
-        pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
-        #[template_child]
         pub(super) media_tile: TemplateChild<ui::MediaTile>,
     }
 
@@ -34,7 +33,7 @@ mod imp {
     impl ObjectSubclass for MessagePhoto {
         const NAME: &'static str = "PaplMessagePhoto";
         type Type = super::MessagePhoto;
-        type ParentType = ui::MessageBase;
+        type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -70,18 +69,27 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            utils::unparent_children(&*self.obj());
+        }
     }
 
     impl WidgetImpl for MessagePhoto {}
-    impl ui::MessageBaseImpl for MessagePhoto {}
 }
 
 glib::wrapper! {
     pub(crate) struct MessagePhoto(ObjectSubclass<imp::MessagePhoto>)
-        @extends gtk::Widget, ui::MessageBase;
+        @extends gtk::Widget;
 }
 
-impl ui::MessageBaseExt for MessagePhoto {
+impl MessagePhoto {
+    fn message_bubble(&self) -> ui::MessageBubble {
+        utils::ancestor::<_, ui::MessageBubble>(self)
+    }
+}
+
+impl ui::MessageBodyExt for MessagePhoto {
     type Message = model::Message;
 
     fn set_message(&self, message: &Self::Message) {
@@ -97,25 +105,19 @@ impl ui::MessageBaseExt for MessagePhoto {
         }
 
         if let Some(old_message) = old_message {
-            let handler_id = imp.handler_id.take().unwrap();
-            old_message.disconnect(handler_id);
+            if let Some(handler_id) = imp.handler_id.take() {
+                old_message.disconnect(handler_id);
+            }
         }
 
         imp.message.set(Some(message));
 
-        imp.message_bubble.update_from_message(message, true);
-
-        log::debug!(
-            "Photo::set_message: message id={:?} content={:?}",
-            message.id(),
-            message.content().0,
-        );
+        let bubble = self.message_bubble();
 
         // Setup caption expression
         let caption_binding = model::Message::this_expression("content")
             .chain_closure::<model::BoxedRichText>(closure!(
                 |_: model::Message, content: model::BoxedMessageContent| {
-                    log::debug!("Photo caption closure evaluating content={:?}", content.0);
                     if let tdlib::enums::MessageContent::MessagePhoto(data) = content.0 {
                         model::BoxedRichText(rich_text::parse(&data.caption))
                     } else {
@@ -123,7 +125,7 @@ impl ui::MessageBaseExt for MessagePhoto {
                     }
                 }
             ))
-            .bind(&*imp.message_bubble, "rich-text", Some(message));
+            .bind(&bubble, "rich-text", Some(message));
         imp.binding.replace(Some(caption_binding));
 
         // Load photo
@@ -138,6 +140,20 @@ impl ui::MessageBaseExt for MessagePhoto {
         self.update_photo(message);
 
         self.notify("message");
+    }
+
+    fn clear(&self) {
+        let imp = self.imp();
+
+        if let Some(binding) = imp.binding.take() {
+            binding.unwatch();
+        }
+        if let Some(old_message) = imp.message.upgrade() {
+            if let Some(handler_id) = imp.handler_id.take() {
+                old_message.disconnect(handler_id);
+            }
+        }
+        imp.message.set(None);
     }
 }
 

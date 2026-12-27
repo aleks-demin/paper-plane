@@ -13,8 +13,9 @@ use crate::model;
 use crate::rich_text;
 use crate::ui;
 use crate::ui::MediaViewer;
-use crate::ui::MessageBaseExt;
+use crate::ui::MessageBodyExt;
 use crate::ui::ViewerEntry;
+use crate::utils;
 
 /// The tile currently hosted by a `MessageVideo` row.
 #[derive(Debug)]
@@ -34,8 +35,6 @@ mod imp {
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) media_tile: RefCell<Option<VideoTile>>,
         #[template_child]
-        pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
-        #[template_child]
         pub(super) media_bin: TemplateChild<adw::Bin>,
     }
 
@@ -43,7 +42,7 @@ mod imp {
     impl ObjectSubclass for MessageVideo {
         const NAME: &'static str = "PaplMessageVideo";
         type Type = super::MessageVideo;
-        type ParentType = ui::MessageBase;
+        type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
             Self::bind_template(klass);
@@ -79,18 +78,27 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            utils::unparent_children(&*self.obj());
+        }
     }
 
     impl WidgetImpl for MessageVideo {}
-    impl ui::MessageBaseImpl for MessageVideo {}
 }
 
 glib::wrapper! {
     pub(crate) struct MessageVideo(ObjectSubclass<imp::MessageVideo>)
-        @extends gtk::Widget, ui::MessageBase;
+        @extends gtk::Widget;
 }
 
-impl ui::MessageBaseExt for MessageVideo {
+impl MessageVideo {
+    fn message_bubble(&self) -> ui::MessageBubble {
+        utils::ancestor::<_, ui::MessageBubble>(self)
+    }
+}
+
+impl ui::MessageBodyExt for MessageVideo {
     type Message = model::Message;
 
     fn set_message(&self, message: &Self::Message) {
@@ -106,19 +114,20 @@ impl ui::MessageBaseExt for MessageVideo {
         }
 
         if let Some(old_message) = old_message {
-            let handler_id = imp.handler_id.take().unwrap();
-            old_message.disconnect(handler_id);
+            if let Some(handler_id) = imp.handler_id.take() {
+                old_message.disconnect(handler_id);
+            }
         }
 
         imp.message.set(Some(message));
-
-        imp.message_bubble.update_from_message(message, true);
 
         log::debug!(
             "Video::set_message: message id={:?} content={:?}",
             message.id(),
             message.content().0,
         );
+
+        let bubble = self.message_bubble();
 
         // Setup caption expression
         let caption_binding = model::Message::this_expression("content")
@@ -136,7 +145,7 @@ impl ui::MessageBaseExt for MessageVideo {
                     }
                 }
             ))
-            .bind(&*imp.message_bubble, "rich-text", Some(message));
+            .bind(&bubble, "rich-text", Some(message));
         imp.binding.replace(Some(caption_binding));
 
         let handler_id = message.connect_content_notify(clone!(
@@ -151,6 +160,20 @@ impl ui::MessageBaseExt for MessageVideo {
         self.update_content(message, &message.content().0, &message.chat_().session_());
 
         self.notify("message");
+    }
+
+    fn clear(&self) {
+        let imp = self.imp();
+
+        if let Some(binding) = imp.binding.take() {
+            binding.unwatch();
+        }
+        if let Some(old_message) = imp.message.upgrade() {
+            if let Some(handler_id) = imp.handler_id.take() {
+                old_message.disconnect(handler_id);
+            }
+        }
+        imp.message.set(None);
     }
 }
 

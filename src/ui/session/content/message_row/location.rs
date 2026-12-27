@@ -8,7 +8,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
-use ui::MessageBaseExt;
+use ui::MessageBodyExt;
 
 use crate::i18n::gettext_f;
 use crate::model;
@@ -26,8 +26,6 @@ mod imp {
         pub(super) expire_source_id: RefCell<Option<glib::SourceId>>,
         pub(super) map_window: glib::WeakRef<ui::MapWindow>,
         #[template_child]
-        pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
-        #[template_child]
         pub(super) map: TemplateChild<ui::Map>,
         #[template_child]
         pub(super) caption_box: TemplateChild<gtk::Box>,
@@ -43,17 +41,13 @@ mod imp {
     impl ObjectSubclass for MessageLocation {
         const NAME: &'static str = "PaplMessageLocation";
         type Type = super::MessageLocation;
-        type ParentType = ui::MessageBase;
+        type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
             Self::bind_template(klass);
             Self::bind_template_callbacks(klass);
 
             klass.set_css_name("messagelocation");
-
-            klass.install_action("message-row.open", None, move |widget, _, _| {
-                widget.open();
-            });
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -84,10 +78,13 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            utils::unparent_children(&*self.obj());
+        }
     }
 
     impl WidgetImpl for MessageLocation {}
-    impl ui::MessageBaseImpl for MessageLocation {}
 
     #[gtk::template_callbacks]
     impl MessageLocation {
@@ -111,10 +108,10 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct MessageLocation(ObjectSubclass<imp::MessageLocation>)
-        @extends gtk::Widget, ui::MessageBase;
+        @extends gtk::Widget;
 }
 
-impl MessageBaseExt for MessageLocation {
+impl MessageBodyExt for MessageLocation {
     type Message = model::Message;
 
     fn set_message(&self, message: &Self::Message) {
@@ -130,8 +127,6 @@ impl MessageBaseExt for MessageLocation {
             old_message.disconnect(handler_id);
         }
 
-        imp.message_bubble.update_from_message(message, true);
-
         // Update the message.
         let handler_id = message.connect_content_notify(clone!(
             #[weak(rename_to = obj)]
@@ -146,6 +141,27 @@ impl MessageBaseExt for MessageLocation {
 
         imp.message.set(Some(message));
         self.notify("message");
+    }
+
+    fn clear(&self) {
+        let imp = self.imp();
+
+        if let Some(old_message) = imp.message.upgrade() {
+            if let Some(handler_id) = imp.handler_id.take() {
+                old_message.disconnect(handler_id);
+            }
+        }
+        if let Some(source_id) = imp.expire_source_id.take() {
+            source_id.remove();
+        }
+        imp.caption_box.set_visible(false);
+        imp.message.set(None);
+    }
+
+    fn take_suffix_widget(&self) -> Option<gtk::Widget> {
+        let caption_box = &self.imp().caption_box;
+        caption_box.unparent();
+        Some(<gtk::Box as Clone>::clone(caption_box).upcast())
     }
 }
 
@@ -216,14 +232,17 @@ impl MessageLocation {
                     imp.expire_source_id.replace(Some(source_id));
 
                     imp.caption_box.set_visible(true);
-                    imp.message_bubble.add_css_class("live-location");
+                    utils::ancestor::<_, ui::MessageBubble>(self)
+                        .add_css_class("live-location");
                 } else {
                     imp.caption_box.set_visible(false);
-                    imp.message_bubble.remove_css_class("live-location");
+                    utils::ancestor::<_, ui::MessageBubble>(self)
+                        .remove_css_class("live-location");
                 }
             } else {
                 imp.caption_box.set_visible(false);
-                imp.message_bubble.remove_css_class("live-location");
+                utils::ancestor::<_, ui::MessageBubble>(self)
+                    .remove_css_class("live-location");
             }
 
             imp.map

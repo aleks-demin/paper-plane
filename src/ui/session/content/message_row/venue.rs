@@ -7,11 +7,12 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
-use ui::MessageBaseExt;
+use ui::MessageBodyExt;
 
 use crate::model;
 use crate::rich_text::RichText;
 use crate::ui;
+use crate::utils;
 
 mod imp {
     use super::*;
@@ -23,9 +24,9 @@ mod imp {
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) map_window: glib::WeakRef<ui::MapWindow>,
         #[template_child]
-        pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
-        #[template_child]
         pub(super) map: TemplateChild<ui::Map>,
+        #[template_child]
+        pub(super) suffix_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub(super) title_label: TemplateChild<gtk::Label>,
     }
@@ -34,17 +35,13 @@ mod imp {
     impl ObjectSubclass for MessageVenue {
         const NAME: &'static str = "PaplMessageVenue";
         type Type = super::MessageVenue;
-        type ParentType = ui::MessageBase;
+        type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
             Self::bind_template(klass);
             Self::bind_template_callbacks(klass);
 
             klass.set_css_name("messagevenue");
-
-            klass.install_action("message-row.open", None, move |widget, _, _| {
-                widget.open();
-            });
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -75,10 +72,13 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            utils::unparent_children(&*self.obj());
+        }
     }
 
     impl WidgetImpl for MessageVenue {}
-    impl ui::MessageBaseImpl for MessageVenue {}
 
     #[gtk::template_callbacks]
     impl MessageVenue {
@@ -102,10 +102,10 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct MessageVenue(ObjectSubclass<imp::MessageVenue>)
-        @extends gtk::Widget, ui::MessageBase;
+        @extends gtk::Widget;
 }
 
-impl MessageBaseExt for MessageVenue {
+impl MessageBodyExt for MessageVenue {
     type Message = model::Message;
 
     fn set_message(&self, message: &Self::Message) {
@@ -121,9 +121,9 @@ impl MessageBaseExt for MessageVenue {
             old_message.disconnect(handler_id);
         }
 
-        imp.message_bubble.update_from_message(message, true);
-        imp.message_bubble.add_message_caption_class("caption");
-        imp.message_bubble.add_message_caption_class("dim-label");
+        let bubble = utils::ancestor::<_, ui::MessageBubble>(self);
+        bubble.add_message_caption_class("caption");
+        bubble.add_message_caption_class("dim-label");
 
         // Update the message.
         let handler_id = message.connect_content_notify(clone!(
@@ -139,6 +139,24 @@ impl MessageBaseExt for MessageVenue {
 
         imp.message.set(Some(message));
         self.notify("message");
+    }
+
+    fn clear(&self) {
+        let imp = self.imp();
+
+        if let Some(old_message) = imp.message.upgrade() {
+            if let Some(handler_id) = imp.handler_id.take() {
+                old_message.disconnect(handler_id);
+            }
+        }
+        imp.title_label.set_text("");
+        imp.message.set(None);
+    }
+
+    fn take_suffix_widget(&self) -> Option<gtk::Widget> {
+        let suffix_box = &self.imp().suffix_box;
+        suffix_box.unparent();
+        Some(<gtk::Box as Clone>::clone(suffix_box).upcast())
     }
 }
 
@@ -171,7 +189,7 @@ impl MessageVenue {
                 imp.map.center_marker(16.0);
 
                 imp.title_label.set_text(&venue.title);
-                imp.message_bubble
+                utils::ancestor::<_, ui::MessageBubble>(self)
                     .set_rich_text(RichText::from_plain_text(venue.address));
             }
             _ => unreachable!(),

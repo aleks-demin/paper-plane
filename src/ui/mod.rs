@@ -47,9 +47,7 @@ pub(crate) use self::session::MediaPicture;
 pub(crate) use self::session::MediaThumbnail;
 pub(crate) use self::session::MediaTile;
 pub(crate) use self::session::MediaViewer;
-pub(crate) use self::session::MessageBase;
-pub(crate) use self::session::MessageBaseExt;
-pub(crate) use self::session::MessageBaseImpl;
+pub(crate) use self::session::MessageBodyExt;
 pub(crate) use self::session::MessageBubble;
 pub(crate) use self::session::MessageCaption;
 pub(crate) use self::session::MessageDocument;
@@ -127,7 +125,6 @@ pub(crate) fn init() {
     MediaThumbnail::static_type();
     MediaTile::static_type();
     MediaViewer::static_type();
-    MessageBase::static_type();
     MessageBubble::static_type();
     MessageCaption::static_type();
     MessageDocument::static_type();

@@ -34,6 +34,9 @@ mod imp {
         pub(super) sender_color_class: RefCell<Option<String>>,
         pub(super) sender_binding: RefCell<Option<gtk::ExpressionWatch>>,
         pub(super) message_reply: RefCell<Option<ui::MessageReply>>,
+        pub(super) type_class: RefCell<Option<String>>,
+        pub(super) caption_classes: RefCell<Vec<String>>,
+        pub(super) sponsored_accent_class: RefCell<Option<String>>,
         #[template_child]
         pub(super) box_: TemplateChild<gtk::Box>,
         #[template_child]
@@ -43,13 +46,13 @@ mod imp {
         #[template_child]
         pub(super) message_reply_bin: TemplateChild<adw::Bin>,
         #[template_child]
-        pub(super) prefix_bin: TemplateChild<adw::Bin>,
+        pub(super) body_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub(super) suffix_stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub(super) message_caption: TemplateChild<ui::MessageCaption>,
         #[template_child]
         pub(super) indicators: TemplateChild<ui::MessageIndicators>,
-        #[template_child]
-        pub(super) suffix_bin: TemplateChild<adw::Bin>,
         #[template_child]
         pub(super) reactions: TemplateChild<ui::MessageReactions>,
     }
@@ -74,17 +77,9 @@ mod imp {
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
-                vec![
-                    glib::ParamSpecObject::builder::<gtk::Widget>("prefix")
-                        .write_only()
-                        .build(),
-                    glib::ParamSpecBoxed::builder::<model::BoxedRichText>("rich-text")
-                        .write_only()
-                        .build(),
-                    glib::ParamSpecObject::builder::<gtk::Widget>("suffix")
-                        .write_only()
-                        .build(),
-                ]
+                vec![glib::ParamSpecBoxed::builder::<model::BoxedRichText>("rich-text")
+                    .write_only()
+                    .build()]
             })
         }
 
@@ -92,11 +87,9 @@ mod imp {
             let obj = self.obj();
 
             match pspec.name() {
-                "prefix" => obj.set_prefix(value.get().unwrap()),
                 "rich-text" => {
                     obj.set_rich_text(value.get::<model::BoxedRichText>().unwrap().0.clone())
                 }
-                "suffix" => obj.set_suffix(value.get().unwrap()),
                 _ => unimplemented!(),
             }
         }
@@ -141,6 +134,85 @@ glib::wrapper! {
 }
 
 impl MessageBubble {
+    pub(crate) fn body_stack(&self) -> gtk::Stack {
+        (*self.imp().body_stack).clone()
+    }
+
+    pub(crate) fn suffix_stack(&self) -> gtk::Stack {
+        (*self.imp().suffix_stack).clone()
+    }
+
+    pub(crate) fn set_type_class(&self, class: Option<&str>) {
+        let imp = self.imp();
+
+        if let Some(old_class) = imp.type_class.take() {
+            self.remove_css_class(&old_class);
+        }
+
+        if let Some(class) = class {
+            self.add_css_class(class);
+            imp.type_class.replace(Some(class.into()));
+        }
+    }
+
+    pub(crate) fn set_sponsored_accent_class(&self, class: Option<&str>) {
+        let imp = self.imp();
+
+        if let Some(old_class) = imp.sponsored_accent_class.take() {
+            self.remove_css_class(&old_class);
+        }
+
+        if let Some(class) = class {
+            self.add_css_class(class);
+            imp.sponsored_accent_class.replace(Some(class.into()));
+        }
+    }
+
+    /// Resets every message-dependent state while keeping the shell reusable.
+    pub(crate) fn clear(&self) {
+        let imp = self.imp();
+
+        if let Some(binding) = imp.sender_binding.take() {
+            binding.unwatch();
+        }
+        if let Some(class) = imp.sender_color_class.take() {
+            imp.sender_label.remove_css_class(&class);
+        }
+        imp.sender_label.set_label("");
+        imp.sender_label.set_visible(false);
+
+        if let Some(reply) = imp.message_reply.borrow().as_ref() {
+            reply.clear();
+            reply.set_visible(false);
+        }
+        if imp.message_reply_bin.child().is_some() {
+            imp.message_reply_bin.set_child(gtk::Widget::NONE);
+        }
+
+        imp.message_caption.set_rich_text(RichText::default());
+        imp.message_caption.set_session(None);
+        imp.message_caption.set_visible(false);
+        for class in imp.caption_classes.borrow_mut().drain(..) {
+            imp.message_caption.remove_label_class(&class);
+        }
+
+        self.set_type_class(None);
+        self.set_sponsored_accent_class(None);
+        for class in [
+            "outgoing",
+            "with-reply",
+            "with-label",
+            "live-location",
+        ] {
+            self.remove_css_class(class);
+        }
+
+        imp.indicators.clear();
+        imp.reactions.clear();
+        imp.suffix_stack.set_visible(false);
+        self.update_indicators_position();
+    }
+
     pub(crate) fn update_from_message(&self, message: &model::Message, force_hide_sender: bool) {
         let imp = self.imp();
 
@@ -247,10 +319,6 @@ impl MessageBubble {
         }
     }
 
-    pub(crate) fn set_prefix(&self, prefix: Option<&gtk::Widget>) {
-        self.imp().prefix_bin.set_child(prefix);
-    }
-
     pub(crate) fn set_rich_text(&self, rich_text: RichText) {
         let imp = self.imp();
 
@@ -270,11 +338,11 @@ impl MessageBubble {
     }
 
     pub(crate) fn add_message_caption_class(&self, class: &str) {
-        self.imp().message_caption.add_label_class(class);
-    }
-
-    pub(crate) fn set_suffix(&self, prefix: Option<&gtk::Widget>) {
-        self.imp().suffix_bin.set_child(prefix);
+        let mut classes = self.imp().caption_classes.borrow_mut();
+        if !classes.iter().any(|c| c == class) {
+            classes.push(class.into());
+            self.imp().message_caption.add_label_class(class);
+        }
     }
 
     fn update_sender_color(&self, sender_id: Option<i64>) {

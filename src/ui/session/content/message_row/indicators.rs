@@ -148,6 +148,29 @@ impl MessageIndicators {
         self.imp().message.upgrade()
     }
 
+    pub(crate) fn clear(&self) {
+        let imp = self.imp();
+
+        imp.message.set(None);
+        imp.message_signal_group.get().unwrap().set_target(None::<&model::Message>);
+        imp.interaction_info_signal_group
+            .get()
+            .unwrap()
+            .set_target(None::<&model::MessageInteractionInfo>);
+        imp.chat_signal_group
+            .get()
+            .unwrap()
+            .set_target(None::<&model::Chat>);
+
+        imp.reply_count_label.set_label("");
+        imp.reply_count_box.set_visible(false);
+        imp.message_info_label.set_label("");
+        imp.sending_state_icon.set_icon_name(None);
+        imp.sending_state_icon.set_visible(false);
+
+        self.notify("message");
+    }
+
     pub(crate) fn set_message(&self, message: &glib::Object) {
         if self.message().as_ref() == Some(message) {
             return;

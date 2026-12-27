@@ -237,6 +237,10 @@ impl MessageCaption {
         self.imp().label.add_label_class(class);
     }
 
+    pub(crate) fn remove_label_class(&self, class: &str) {
+        self.imp().label.remove_label_class(class);
+    }
+
     pub(crate) fn indicators(&self) -> Option<ui::MessageIndicators> {
         self.imp().indicators.borrow().clone()
     }

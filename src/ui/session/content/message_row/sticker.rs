@@ -1,16 +1,14 @@
-use std::cell::RefCell;
 use std::sync::OnceLock;
 
-use adw::prelude::*;
 use gtk::glib;
+use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
 use crate::ui;
-use crate::ui::MessageBaseExt;
-
-const MAX_REPLY_CHAR_WIDTH: i32 = 18;
+use crate::ui::MessageBodyExt;
+use crate::utils;
 
 const STICKER_SIZE: i32 = 176;
 const EMOJI_SIZE: i32 = 112;
@@ -22,22 +20,17 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/sticker.ui")]
     pub(crate) struct MessageSticker {
         pub(super) message: glib::WeakRef<model::Message>,
-        pub(super) message_reply: RefCell<Option<ui::MessageReply>>,
-        #[template_child]
-        pub(super) overlay: TemplateChild<gtk::Overlay>,
         #[template_child]
         pub(super) click: TemplateChild<gtk::GestureClick>,
         #[template_child]
         pub(super) sticker: TemplateChild<ui::Sticker>,
-        #[template_child]
-        pub(super) indicators: TemplateChild<ui::MessageIndicators>,
     }
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageSticker {
         const NAME: &'static str = "PaplMessageSticker";
         type Type = super::MessageSticker;
-        type ParentType = ui::MessageBase;
+        type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -75,10 +68,13 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            utils::unparent_children(&*self.obj());
+        }
     }
 
     impl WidgetImpl for MessageSticker {}
-    impl ui::MessageBaseImpl for MessageSticker {}
 
     #[gtk::template_callbacks]
     impl MessageSticker {
@@ -93,10 +89,10 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct MessageSticker(ObjectSubclass<imp::MessageSticker>)
-        @extends gtk::Widget, ui::MessageBase;
+        @extends gtk::Widget;
 }
 
-impl ui::MessageBaseExt for MessageSticker {
+impl ui::MessageBodyExt for MessageSticker {
     type Message = model::Message;
 
     fn set_message(&self, message: &Self::Message) {
@@ -107,47 +103,6 @@ impl ui::MessageBaseExt for MessageSticker {
         }
 
         imp.message.set(Some(message));
-
-        imp.indicators.set_message(message.upcast_ref());
-
-        if matches!(
-            message.reply_to(),
-            Some(model::BoxedMessageReplyTo(
-                tdlib::enums::MessageReplyTo::Message(_)
-            ))
-        ) {
-            let reply = {
-                let mut message_reply = imp.message_reply.borrow_mut();
-                if let Some(reply) = message_reply.as_ref() {
-                    reply.clone()
-                } else {
-                    let reply = ui::MessageReply::new(message);
-                    reply.set_valign(gtk::Align::Start);
-                    reply.set_max_char_width(MAX_REPLY_CHAR_WIDTH);
-                    *message_reply = Some(reply.clone());
-                    reply
-                }
-            };
-            reply.set_message(message);
-
-            // FIXME: Do not show message reply when message is being deleted
-            // Sticker and the reply should be at the opposite sides of the box
-            if reply.parent().is_some() {
-                reply.unparent();
-            }
-            if message.is_outgoing() {
-                reply.insert_before(self, Some(&imp.overlay.get()));
-            } else {
-                reply.insert_after(self, Some(&imp.overlay.get()));
-            }
-            reply.set_visible(true);
-        } else if let Some(reply) = imp.message_reply.borrow().as_ref() {
-            if reply.parent().is_some() {
-                reply.clear();
-                reply.set_visible(false);
-                reply.unparent();
-            }
-        }
 
         let (sticker, looped, is_emoji) = match message.content().0 {
             tdlib::enums::MessageContent::MessageSticker(data) => {
@@ -186,5 +141,13 @@ impl ui::MessageBaseExt for MessageSticker {
             .update_sticker(sticker, looped, message.chat_().session_());
 
         self.notify("message");
+    }
+
+    fn clear(&self) {
+        let imp = self.imp();
+
+        imp.message.set(None);
+        self.remove_css_class("needs-repainting");
+        imp.sticker.reset();
     }
 }

@@ -12,7 +12,8 @@ use crate::model;
 use crate::rich_text;
 use crate::rich_text::RichText;
 use crate::ui;
-use crate::ui::MessageBaseExt;
+use crate::ui::MessageBodyExt;
+use crate::utils;
 
 mod imp {
     use super::*;
@@ -22,15 +23,13 @@ mod imp {
     pub(crate) struct MessageText {
         pub(super) bindings: RefCell<Vec<gtk::ExpressionWatch>>,
         pub(super) message: glib::WeakRef<model::Message>,
-        #[template_child]
-        pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
     }
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageText {
         const NAME: &'static str = "PaplMessageText";
         type Type = super::MessageText;
-        type ParentType = ui::MessageBase;
+        type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -66,18 +65,27 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            utils::unparent_children(&*self.obj());
+        }
     }
 
     impl WidgetImpl for MessageText {}
-    impl ui::MessageBaseImpl for MessageText {}
 }
 
 glib::wrapper! {
     pub(crate) struct MessageText(ObjectSubclass<imp::MessageText>)
-        @extends gtk::Widget, ui::MessageBase;
+        @extends gtk::Widget;
 }
 
-impl ui::MessageBaseExt for MessageText {
+impl MessageText {
+    fn message_bubble(&self) -> ui::MessageBubble {
+        utils::ancestor::<_, ui::MessageBubble>(self)
+    }
+}
+
+impl ui::MessageBodyExt for MessageText {
     type Message = model::Message;
 
     fn set_message(&self, message: &Self::Message) {
@@ -93,7 +101,7 @@ impl ui::MessageBaseExt for MessageText {
             binding.unwatch();
         }
 
-        imp.message_bubble.update_from_message(message, false);
+        let bubble = self.message_bubble();
 
         // Set content rich-text expression
         let text_binding = model::Message::this_expression("content")
@@ -102,11 +110,21 @@ impl ui::MessageBaseExt for MessageText {
                     model::BoxedRichText(format_message_content_rich_text(content.0))
                 }
             ))
-            .bind(&*imp.message_bubble, "rich-text", Some(message));
+            .bind(&bubble, "rich-text", Some(message));
         bindings.push(text_binding);
 
         imp.message.set(Some(message));
         self.notify("message");
+    }
+
+    fn clear(&self) {
+        let imp = self.imp();
+
+        let mut bindings = imp.bindings.borrow_mut();
+        while let Some(binding) = bindings.pop() {
+            binding.unwatch();
+        }
+        imp.message.set(None);
     }
 }
 

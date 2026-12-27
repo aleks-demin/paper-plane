@@ -120,6 +120,15 @@ impl ChatHistoryRow {
             return;
         }
 
+        if item.is_none() {
+            if let Some(child) = self
+                .child()
+                .and_then(|w| w.downcast::<ui::MessageRow>().ok())
+            {
+                child.clear_message();
+            }
+        }
+
         if let Some(ref item) = item {
             if let Some(item) = item.downcast_ref::<model::ChatHistoryItem>() {
                 match item.type_() {

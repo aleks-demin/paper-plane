@@ -1,9 +1,9 @@
 using Gtk 4.0;
 
-template $PaplMessageSticker : $PaplMessageBase {
+template $PaplMessageSticker {
   layout-manager: BoxLayout {};
 
-  Overlay overlay {
+  Overlay {
     GestureClick click {
       button: 1;
 
@@ -11,11 +11,5 @@ template $PaplMessageSticker : $PaplMessageBase {
     }
 
     $PaplSticker sticker {}
-
-    [overlay]
-    $PaplMessageIndicators indicators {
-      halign: end;
-      valign: end;
-    }
   }
 }

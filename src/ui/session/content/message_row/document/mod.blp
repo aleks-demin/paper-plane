@@ -1,51 +1,47 @@
 using Gtk 4.0;
 
-template $PaplMessageDocument : $PaplMessageBase {
+template $PaplMessageDocument {
   layout-manager: BinLayout {};
 
-  $PaplMessageBubble message_bubble {
-    styles ["document"]
+  Box file_box {
+    spacing: 6;
 
-    prefix: Box file_box {
-      spacing: 6;
+    styles ["file"]
 
-      styles ["file"]
+    GestureClick click {
+      button: 1;
+    }
 
-      GestureClick click {
-        button: 1;
+    Overlay {
+
+      [overlay]
+      $PaplBlurredPicture file_thumbnail_picture {
+        visible: false;
       }
 
-      Overlay {
-
-        [overlay]
-        $PaplBlurredPicture file_thumbnail_picture {
-          visible: false;
-        }
-
-        [overlay]
-        $PaplMessageDocumentStatusIndicator status_indicator {
-          halign: center;
-          valign: center;
-        }
-      }
-
-
-      Box {
-        hexpand: true;
+      [overlay]
+      $PaplMessageDocumentStatusIndicator status_indicator {
+        halign: center;
         valign: center;
-        orientation: vertical;
-
-        Label file_name_label {
-          xalign: 0;
-          ellipsize: middle;
-        }
-
-        Label file_size_label {
-          styles ["numeric", "dim-label", "caption"]
-
-          xalign: 0;
-        }
       }
-    };
+    }
+
+
+    Box {
+      hexpand: true;
+      valign: center;
+      orientation: vertical;
+
+      Label file_name_label {
+        xalign: 0;
+        ellipsize: middle;
+      }
+
+      Label file_size_label {
+        styles ["numeric", "dim-label", "caption"]
+
+        xalign: 0;
+      }
+    }
   }
 }

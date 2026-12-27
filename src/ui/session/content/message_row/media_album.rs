@@ -11,9 +11,10 @@ use gtk::CompositeTemplate;
 use crate::model;
 use crate::ui;
 use crate::ui::MediaViewer;
-use crate::ui::MessageBaseExt;
+use crate::ui::MessageBodyExt;
 use crate::ui::ViewerEntry;
 use crate::ui::ViewerItem;
+use crate::utils;
 
 mod imp {
     use super::*;
@@ -31,8 +32,6 @@ mod imp {
         /// playback state.
         pub(super) tiles: RefCell<HashMap<i64, glib::WeakRef<gtk::Widget>>>,
         #[template_child]
-        pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
-        #[template_child]
         pub(super) grid: TemplateChild<ui::MediaAlbumGrid>,
     }
 
@@ -40,7 +39,7 @@ mod imp {
     impl ObjectSubclass for MessageMediaAlbum {
         const NAME: &'static str = "PaplMessageMediaAlbum";
         type Type = super::MessageMediaAlbum;
-        type ParentType = ui::MessageBase;
+        type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -83,16 +82,16 @@ mod imp {
                     album.store().disconnect(handler_id);
                 }
             }
+            utils::unparent_children(&*self.obj());
         }
     }
 
     impl WidgetImpl for MessageMediaAlbum {}
-    impl ui::MessageBaseImpl for MessageMediaAlbum {}
 }
 
 glib::wrapper! {
     pub(crate) struct MessageMediaAlbum(ObjectSubclass<imp::MessageMediaAlbum>)
-        @extends gtk::Widget, ui::MessageBase;
+        @extends gtk::Widget;
 }
 
 /// Displays a media album as a grid of tiles inside a message bubble.
@@ -102,6 +101,10 @@ glib::wrapper! {
 /// representative as well as the last caption of the album, and the grid shows
 /// one tile per message, sized by its media aspect ratio.
 impl MessageMediaAlbum {
+    fn message_bubble(&self) -> ui::MessageBubble {
+        utils::ancestor::<_, ui::MessageBubble>(self)
+    }
+
     /// Lays out the whole album from scratch.
     ///
     /// The tiles are appended in message order; the grid positions and sizes
@@ -282,7 +285,7 @@ impl MessageMediaAlbum {
 
         imp.album.replace(Some(album.clone()));
 
-        imp.message_bubble.set_rich_text(album.caption());
+        self.message_bubble().set_rich_text(album.caption());
 
         self.render_album(album);
 
@@ -295,7 +298,7 @@ impl MessageMediaAlbum {
             move |store, position, removed, added| {
                 // The caption may be on any message of the album, so it must
                 // be re-read whenever the album changes.
-                obj.imp().message_bubble.set_rich_text(album.caption());
+                obj.message_bubble().set_rich_text(album.caption());
 
                 let is_append = removed == 0 && position + added == store.n_items();
 
@@ -312,7 +315,7 @@ impl MessageMediaAlbum {
     }
 }
 
-impl ui::MessageBaseExt for MessageMediaAlbum {
+impl ui::MessageBodyExt for MessageMediaAlbum {
     type Message = model::Message;
 
     fn set_message(&self, message: &Self::Message) {
@@ -336,14 +339,26 @@ impl ui::MessageBaseExt for MessageMediaAlbum {
             "MessageMediaAlbum can only display the representative of a media album"
         );
 
-        // The sender, the indicators and the outgoing state of the album are
-        // those of its representative.
-        imp.message_bubble.update_from_message(message, true);
-
         if let Some(album) = album {
             self.set_album(&album);
         }
 
         self.notify("message");
+    }
+
+    fn clear(&self) {
+        let imp = self.imp();
+
+        if let Some(handler_id) = imp.store_handler_id.take() {
+            if let Some(album) = &*imp.album.borrow() {
+                album.store().disconnect(handler_id);
+            }
+        }
+        imp.album.replace(None);
+        while let Some(child) = imp.grid.first_child() {
+            child.unparent();
+        }
+        imp.tiles.borrow_mut().clear();
+        imp.message.set(None);
     }
 }

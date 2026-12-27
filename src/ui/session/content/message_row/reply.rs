@@ -252,13 +252,6 @@ impl MessageReply {
         };
     }
 
-    pub(crate) fn set_max_char_width(&self, n_chars: i32) {
-        if let Some(label) = self.imp().message_label.borrow().as_ref() {
-            label.inner().set_max_width_chars(n_chars);
-        }
-        self.imp().sender_label.set_max_width_chars(n_chars);
-    }
-
     /// Asks the chat history to show the replied message.
     fn jump_to_replied_message(&self) {
         let imp = self.imp();
