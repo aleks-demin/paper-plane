@@ -228,6 +228,27 @@ impl MessageBubble {
         imp.suffix_stack.set_visible(false);
     }
 
+    /// Resets message-dependent state before binding a new message, while
+    /// keeping the caption label, session, and cached emoji textures alive.
+    pub(crate) fn begin_message_update(&self) {
+        let imp = self.imp();
+
+        imp.message_caption.set_visible(false);
+        for class in imp.caption_classes.borrow_mut().drain(..) {
+            imp.message_caption.remove_label_class(&class);
+        }
+        self.set_sponsored_accent_class(None);
+
+        for class in ["with-label", "live-location"] {
+            if self.has_css_class(class) {
+                self.remove_css_class(class);
+                if class == "with-label" {
+                    imp.indicators.invalidate_preferred_size();
+                }
+            }
+        }
+    }
+
     pub(crate) fn update_from_message(&self, message: &model::Message, force_hide_sender: bool) {
         let imp = self.imp();
 

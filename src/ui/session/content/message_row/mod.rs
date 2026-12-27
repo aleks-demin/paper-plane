@@ -864,11 +864,21 @@ impl Row {
 
         let old_kind = imp.current_kind.take();
         if let Some(old_kind) = old_kind {
-            if let Some(old_body) = imp.bodies.borrow().get(&old_kind).cloned() {
-                clear_body(old_kind, &old_body);
+            // Media bodies can transition directly to the next media item:
+            // `MessageMedia::set_message` disconnects the old handlers and
+            // `MediaAlbum::bind` recycles/unbinds the old tiles itself.
+            let skip_clear = old_kind == kind && kind == ContentKind::Media;
+            if !skip_clear {
+                if let Some(old_body) = imp.bodies.borrow().get(&old_kind).cloned() {
+                    clear_body(old_kind, &old_body);
+                }
             }
         }
-        bubble.clear();
+        if message.is::<model::Message>() {
+            bubble.begin_message_update();
+        } else {
+            bubble.clear();
+        }
 
         let body = self.get_or_create_body(kind, &bubble);
 
