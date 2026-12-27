@@ -796,7 +796,11 @@ impl ChatHistory {
                             let mut added = 0usize;
                             for _ in 0..MAX_INITIAL_REQUESTS {
                                 match model
-                                    .load_older_messages(PAGE_SIZE, model::FetchMode::LocalOnly)
+                                    .load_older_messages(
+                                        PAGE_SIZE,
+                                        model::FetchMode::LocalOnly,
+                                        false,
+                                    )
                                     .await
                                 {
                                     Ok(model::LoadOutcome::Loaded(n)) => {
@@ -1277,12 +1281,12 @@ impl ChatHistory {
                 let result = if older {
                     log::debug!("Loading older messages (limit = {PAGE_SIZE})");
                     model
-                        .load_older_messages(PAGE_SIZE, model::FetchMode::LocalThenRemote)
+                        .load_older_messages(PAGE_SIZE, model::FetchMode::LocalThenRemote, true)
                         .await
                 } else {
                     log::debug!("Loading newer messages (limit = {PAGE_SIZE})");
                     model
-                        .load_newer_messages(PAGE_SIZE, model::FetchMode::LocalThenRemote)
+                        .load_newer_messages(PAGE_SIZE, model::FetchMode::LocalThenRemote, true)
                         .await
                 };
 

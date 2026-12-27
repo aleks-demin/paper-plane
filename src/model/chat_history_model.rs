@@ -25,6 +25,11 @@ const MAX_NEWER_MESSAGES: i32 = 99;
 /// messages, so that the window is balanced.
 const AROUND_NEWER_MESSAGES: i32 = 50;
 
+/// The number of messages appended at once when loading a page progressively.
+/// Small enough to keep one frame's row binding work short, large enough to
+/// avoid excessive model notifications.
+const PAGE_CHUNK_SIZE: usize = 8;
+
 /// How a history page is fetched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FetchMode {
@@ -385,6 +390,7 @@ impl ChatHistoryModel {
         &self,
         limit: i32,
         mode: FetchMode,
+        progressive: bool,
     ) -> Result<LoadOutcome, ChatHistoryError> {
         let imp = self.imp();
 
@@ -416,11 +422,14 @@ impl ChatHistoryModel {
             })
             .await;
 
-        imp.is_loading_older.set(false);
-
-        let messages = match result? {
-            Ok(messages) => messages,
-            Err(outcome) => {
+        let messages = match result {
+            Err(err) => {
+                imp.is_loading_older.set(false);
+                return Err(err);
+            }
+            Ok(Ok(messages)) => messages,
+            Ok(Err(outcome)) => {
+                imp.is_loading_older.set(false);
                 log::debug!("load_older_messages: outcome = {outcome:?}");
                 if outcome == LoadOutcome::End {
                     imp.reached_oldest.set(true);
@@ -430,7 +439,12 @@ impl ChatHistoryModel {
         };
 
         let count = messages.len();
-        self.append(messages);
+        if progressive {
+            self.append_progressively(messages).await;
+        } else {
+            self.append(messages);
+        }
+        imp.is_loading_older.set(false);
         log::debug!("load_older_messages: appended {count} messages");
         Ok(LoadOutcome::Loaded(count))
     }
@@ -551,6 +565,7 @@ impl ChatHistoryModel {
         &self,
         limit: i32,
         mode: FetchMode,
+        progressive: bool,
     ) -> Result<LoadOutcome, ChatHistoryError> {
         let imp = self.imp();
 
@@ -576,11 +591,14 @@ impl ChatHistoryModel {
             })
             .await;
 
-        imp.is_loading_newer.set(false);
-
-        let messages = match result? {
-            Ok(messages) => messages,
-            Err(outcome) => {
+        let messages = match result {
+            Err(err) => {
+                imp.is_loading_newer.set(false);
+                return Err(err);
+            }
+            Ok(Ok(messages)) => messages,
+            Ok(Err(outcome)) => {
+                imp.is_loading_newer.set(false);
                 if outcome == LoadOutcome::End {
                     self.mark_at_newest();
                     log::debug!("load_newer_messages: no newer messages, at_newest = true");
@@ -592,39 +610,20 @@ impl ChatHistoryModel {
         };
 
         let count = messages.len();
-
-        let mut added = 0usize;
-        let mut swaps: Vec<(model::Message, model::Message)> = Vec::new();
-
-        // The messages are ordered from the newest to the oldest. Prepend
-        // them from the oldest to the newest, so that the newest message
-        // ends up at the front of the list.
-        for message in messages.into_iter().rev() {
-            match self.handle_album_message(&message) {
-                AlbumHandling::Row => {
-                    imp.list
-                        .borrow_mut()
-                        .push_front(model::ChatHistoryItem::for_message(message));
-                    added += 1;
+        if progressive {
+            let chunks = chunk_messages(messages, PAGE_CHUNK_SIZE);
+            let mut first = true;
+            for chunk in chunks.into_iter().rev() {
+                if !first {
+                    glib::timeout_future(std::time::Duration::from_millis(1)).await;
                 }
-                AlbumHandling::Merged => {}
-                AlbumHandling::Promoted {
-                    replaced,
-                    representative,
-                } => swaps.push((replaced, representative)),
+                first = false;
+                self.prepend(chunk);
             }
+        } else {
+            self.prepend(messages);
         }
-
-        if added > 0 {
-            self.items_changed(0, 0, added as u32);
-        }
-
-        // The swaps are applied after the coalesced emission above, so that
-        // every emission is consistent with the state of the list at the time
-        // it is sent.
-        for (replaced, representative) in swaps {
-            self.swap_representative(&replaced, &representative);
-        }
+        imp.is_loading_newer.set(false);
 
         log::debug!("load_newer_messages: prepended {count} messages");
         Ok(LoadOutcome::Loaded(count))
@@ -739,6 +738,10 @@ impl ChatHistoryModel {
             );
         }
 
+        self.emit_items_changed(position, removed, added);
+    }
+
+    fn emit_items_changed(&self, position: u32, removed: u32, added: u32) {
         self.upcast_ref::<gio::ListModel>()
             .items_changed(position, removed, added);
     }
@@ -757,7 +760,7 @@ impl ChatHistoryModel {
             AlbumHandling::Promoted {
                 replaced,
                 representative,
-            } => self.swap_representative(&replaced, &representative),
+            } => self.replace_representative(&replaced, &representative),
         }
     }
 
@@ -769,7 +772,7 @@ impl ChatHistoryModel {
                 replaced,
                 representative,
             } => {
-                self.swap_representative(&replaced, &representative);
+                self.replace_representative(&replaced, &representative);
                 return;
             }
         }
@@ -801,6 +804,53 @@ impl ChatHistoryModel {
         self.items_changed(index as u32, 0, 1);
     }
 
+    async fn append_progressively(&self, messages: Vec<model::Message>) {
+        let chunks = chunk_messages(messages, PAGE_CHUNK_SIZE);
+        let mut first = true;
+        for chunk in chunks {
+            if !first {
+                glib::timeout_future(std::time::Duration::from_millis(1)).await;
+            }
+            first = false;
+            self.append(chunk);
+        }
+    }
+
+    fn prepend(&self, messages: Vec<model::Message>) {
+        let imp = self.imp();
+
+        let mut added = 0usize;
+        let mut swaps: Vec<(model::Message, model::Message)> = Vec::new();
+
+        // The messages are ordered from the newest to the oldest. Prepend
+        // them from the oldest to the newest, so that the newest message
+        // ends up at the front of the list.
+        for message in messages.into_iter().rev() {
+            match self.handle_album_message(&message) {
+                AlbumHandling::Row => {
+                    imp.list
+                        .borrow_mut()
+                        .push_front(model::ChatHistoryItem::for_message(message));
+                    added += 1;
+                }
+                AlbumHandling::Merged => {}
+                AlbumHandling::Promoted {
+                    replaced,
+                    representative,
+                } => queue_album_swap(&mut swaps, replaced, representative),
+            }
+        }
+
+        if added > 0 {
+            self.items_changed(0, 0, added as u32);
+        }
+
+        // The swaps are applied after the coalesced emission above, so that
+        // every emission is consistent with the state of the list at the time
+        // it is sent.
+        self.apply_album_swaps(swaps);
+    }
+
     fn append(&self, messages: Vec<model::Message>) {
         let imp = self.imp();
         imp.list.borrow_mut().reserve(messages.len());
@@ -820,7 +870,7 @@ impl ChatHistoryModel {
                 AlbumHandling::Promoted {
                     replaced,
                     representative,
-                } => swaps.push((replaced, representative)),
+                } => queue_album_swap(&mut swaps, replaced, representative),
             }
         }
 
@@ -832,9 +882,7 @@ impl ChatHistoryModel {
         // The swaps are applied after the coalesced emission above, so that
         // every emission is consistent with the state of the list at the time
         // it is sent.
-        for (replaced, representative) in swaps {
-            self.swap_representative(&replaced, &representative);
-        }
+        self.apply_album_swaps(swaps);
     }
 
     /// Integrates a message into its media album before it is inserted into
@@ -930,16 +978,67 @@ impl ChatHistoryModel {
         }
     }
 
+    /// Applies album representative changes collected while loading a page.
+    ///
+    /// Multiple promotions of the same album are coalesced into a single
+    /// replacement, so that loading a page containing several members of an
+    /// album doesn't remove and reinsert its row over and over.
+    fn apply_album_swaps(&self, swaps: Vec<(model::Message, model::Message)>) {
+        for (replaced, representative) in swaps {
+            self.replace_representative(&replaced, &representative);
+        }
+    }
+
     /// Replaces the row that displays an album on behalf of `replaced` with
     /// one on behalf of `representative`.
     ///
     /// Both messages must belong to the same media album and the album
-    /// back-pointers must already be up to date. Removing and reinserting
-    /// separately lets `items_changed` fix up the day dividers around the
-    /// album.
-    fn swap_representative(&self, replaced: &model::Message, representative: &model::Message) {
-        self.remove(replaced.clone());
-        self.insert_row(representative.clone());
+    /// back-pointers must already be up to date. When the row keeps its
+    /// position and day, it is replaced in place so the list view is notified
+    /// only once and can rebind the row without destroying it.
+    fn replace_representative(&self, replaced: &model::Message, representative: &model::Message) {
+        let imp = self.imp();
+
+        let (replaced_index, target_index, replaced_timestamp) = {
+            let list = imp.list.borrow();
+
+            let Some(replaced_index) = find_message_index(&list, replaced) else {
+                // The replaced message was never loaded; just insert the new
+                // representative if needed.
+                drop(list);
+                self.insert_row(representative.clone());
+                return;
+            };
+
+            let replaced_timestamp = list[replaced_index].message_timestamp();
+
+            let mut without_replaced = list.clone();
+            without_replaced.remove(replaced_index);
+            let target_index = message_ordering(&without_replaced, representative);
+
+            (replaced_index, target_index, replaced_timestamp)
+        };
+
+        let representative_timestamp = glib::DateTime::from_unix_utc(representative.date().into())
+            .and_then(|t| t.to_local())
+            .unwrap();
+        let same_day =
+            replaced_timestamp.as_ref().map(|t| t.ymd()) == Some(representative_timestamp.ymd());
+
+        if target_index != replaced_index || !same_day {
+            // The replacement changes the row's position or its day divider,
+            // so let the regular insertion/removal path adjust both.
+            self.remove(replaced.clone());
+            self.insert_row(representative.clone());
+            return;
+        }
+
+        {
+            let mut list = imp.list.borrow_mut();
+            list[replaced_index] = model::ChatHistoryItem::for_message(representative.clone());
+        }
+
+        self.emit_items_changed(replaced_index as u32, 1, 1);
     }
 
     fn remove(&self, message: model::Message) {
@@ -950,30 +1049,7 @@ impl ChatHistoryModel {
         let index = {
             let mut list = imp.list.borrow_mut();
 
-            // The elements in this list are ordered. While the day dividers are ordered
-            // only by their date time, the messages are additionally sorted by their id. We
-            // can exploit this by applying a binary search.
-            let index = list
-                .binary_search_by(|m| match m.type_() {
-                    model::ChatHistoryItemType::Message(other_message) => {
-                        message.id().cmp(&other_message.id())
-                    }
-                    model::ChatHistoryItemType::DayDivider(date_time) => {
-                        let ordering = glib::DateTime::from_unix_utc(message.date() as i64)
-                            .unwrap()
-                            .cmp(date_time);
-                        if let Ordering::Equal = ordering {
-                            // We found the day divider of the message. Therefore, the message
-                            // must be among the following elements.
-                            Ordering::Greater
-                        } else {
-                            ordering
-                        }
-                    }
-                })
-                .ok();
-
-            match index {
+            match find_message_index(&list, &message) {
                 Some(index) => {
                     list.remove(index);
                     index as u32
@@ -1044,8 +1120,7 @@ impl ChatHistoryModel {
                 // takes the place of the deleted one.
                 let new_representative = album.first_message().unwrap();
                 new_representative.set_media_album(Some(album));
-                self.remove(message.clone());
-                self.insert_row(new_representative);
+                self.replace_representative(message, &new_representative);
             } else {
                 // The album row is updated through the store's
                 // `items-changed` signal.
@@ -1070,13 +1145,11 @@ impl ChatHistoryModel {
             // The remaining message was only displayed inside the album row:
             // rebind the row of the deleted message as a normal row of the
             // remaining message.
-            self.remove(message.clone());
-            self.insert_row(remaining);
+            self.replace_representative(message, &remaining);
         } else {
             // The row shows the remaining message itself, which must be
             // rebound as a normal message row.
-            self.remove(remaining.clone());
-            self.insert_row(remaining);
+            self.replace_representative(&remaining, &remaining);
         }
     }
 
@@ -1181,6 +1254,75 @@ impl ChatHistoryModel {
 
     pub(crate) fn chat(&self) -> model::Chat {
         self.imp().chat.upgrade().unwrap()
+    }
+}
+
+/// Finds the index of the message in the sorted list.
+fn find_message_index(
+    list: &VecDeque<model::ChatHistoryItem>,
+    message: &model::Message,
+) -> Option<usize> {
+    // The elements in this list are ordered. While the day dividers are ordered
+    // only by their date time, the messages are additionally sorted by their id. We
+    // can exploit this by applying a binary search.
+    list.binary_search_by(|m| match m.type_() {
+        model::ChatHistoryItemType::Message(other_message) => message.id().cmp(&other_message.id()),
+        model::ChatHistoryItemType::DayDivider(date_time) => {
+            let ordering = glib::DateTime::from_unix_utc(message.date() as i64)
+                .unwrap()
+                .cmp(date_time);
+            if let Ordering::Equal = ordering {
+                // We found the day divider of the message. Therefore, the message
+                // must be among the following elements.
+                Ordering::Greater
+            } else {
+                ordering
+            }
+        }
+    })
+    .ok()
+}
+
+/// Splits a fetched page into chunks while keeping messages of the same media
+/// album together.
+fn chunk_messages(messages: Vec<model::Message>, max_messages: usize) -> Vec<Vec<model::Message>> {
+    let mut chunks = Vec::new();
+    let mut current = Vec::new();
+    let mut previous_album_id = 0;
+
+    for message in messages {
+        let album_id = message.media_album_id();
+
+        if current.len() >= max_messages
+            && (previous_album_id == 0 || album_id != previous_album_id)
+        {
+            chunks.push(std::mem::take(&mut current));
+        }
+
+        previous_album_id = album_id;
+        current.push(message);
+    }
+
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+
+    chunks
+}
+
+/// Coalesces album representative swaps for the same album in one load batch.
+fn queue_album_swap(
+    swaps: &mut Vec<(model::Message, model::Message)>,
+    replaced: model::Message,
+    representative: model::Message,
+) {
+    if let Some((_, pending_representative)) = swaps
+        .iter_mut()
+        .find(|(_, pending_representative)| pending_representative.id() == replaced.id())
+    {
+        *pending_representative = representative;
+    } else {
+        swaps.push((replaced, representative));
     }
 }
 
