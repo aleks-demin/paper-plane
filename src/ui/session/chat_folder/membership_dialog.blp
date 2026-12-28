@@ -1,0 +1,56 @@
+using Gtk 4.0;
+using Adw 1;
+
+
+template $PaplChatFolderMembershipDialog : Adw.Dialog {
+  title: _("Folders");
+  content-width: 360;
+  content-height: 520;
+
+  child: Adw.ToastOverlay {
+    child: Adw.NavigationView {
+      Adw.NavigationPage {
+        tag: "folders";
+        title: _("Folders");
+        can-pop: false;
+
+        child: Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            show-start-title-buttons: false;
+            show-end-title-buttons: false;
+
+            [end]
+            Button {
+              label: _("Close");
+              clicked => $on_close_clicked() swapped;
+            }
+          }
+
+          content: Stack stack {
+            StackPage {
+              name: "folders";
+
+              child: Adw.PreferencesPage {
+                Adw.PreferencesGroup folders_group {
+                  title: _("Chat Folders");
+                }
+              };
+            }
+
+            StackPage {
+              name: "empty";
+
+              child: Adw.StatusPage {
+                icon-name: "folder-symbolic";
+                title: _("No Chat Folders");
+                description: _("Create a chat folder to organize your chats.");
+                styles ["compact"]
+              };
+            }
+          };
+        };
+      }
+    };
+  };
+}

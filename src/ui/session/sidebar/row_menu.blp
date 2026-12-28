@@ -3,6 +3,14 @@ using Gtk 4.0;
 menu model {
   section {
     item {
+      label: _("_Add to Folder…");
+      action: "sidebar-row.add-to-folder";
+      hidden-when: "action-disabled";
+    }
+  }
+
+  section {
+    item {
       label: _("_Archive");
       action: "sidebar-row.archive";
       hidden-when: "action-disabled";

@@ -1,0 +1,89 @@
+using Gtk 4.0;
+using Adw 1;
+
+
+template $PaplProfileSettings : Adw.Bin {
+  child: Adw.PreferencesPage {
+    vexpand: true;
+    hexpand: true;
+
+    Adw.PreferencesGroup {
+      Box {
+        halign: center;
+        margin-top: 12;
+        margin-bottom: 12;
+
+        Button {
+          styles ["flat", "circular"]
+          action-name: "profile.change-photo";
+          tooltip-text: _("Change Profile Photo");
+
+          child: Overlay {
+            $PaplAvatar {
+              size: 96;
+              item: bind template.session as <$ClientStateSession>.me;
+            }
+
+            [overlay]
+            Adw.Bin {
+              styles ["edit-avatar-badge"]
+              halign: end;
+              valign: end;
+
+              child: Image {
+                icon-name: "document-edit-symbolic";
+                pixel-size: 14;
+              };
+            }
+          };
+        }
+      }
+    }
+
+    Adw.PreferencesGroup {
+      Adw.EntryRow first_name_row {
+        title: _("First Name");
+      }
+
+      Adw.EntryRow last_name_row {
+        title: _("Last Name");
+      }
+    }
+
+    Adw.PreferencesGroup {
+      Adw.EntryRow bio_row {
+        title: _("Bio");
+      }
+    }
+
+    Adw.PreferencesGroup {
+      Adw.ActionRow {
+        title: _("Birthday");
+        activatable-widget: birthday_button;
+
+        [suffix]
+        Button birthday_button {
+          styles ["flat"]
+          action-name: "profile.change-birthday";
+          valign: center;
+
+          child: Label birthday_value_label {
+            styles ["dim-label"]
+          };
+        }
+      }
+    }
+
+    Adw.PreferencesGroup {
+      Button logout_button {
+        styles ["destructive-action", "pill"]
+
+        label: _("Log Out");
+        action-name: "profile.log-out";
+        halign: center;
+        margin-top: 12;
+        margin-bottom: 12;
+      }
+    }
+  };
+}

@@ -4,15 +4,11 @@
   <menu id="primary_menu">
     <section>
       <item>
-        <attribute name="label" translatable="yes">_Contacts</attribute>
-        <attribute name="action">session.show-contacts</attribute>
+        <attribute name="label" translatable="yes">_New Chat Folder</attribute>
+        <attribute name="action">sidebar.new-chat-folder</attribute>
       </item>
     </section>
     <section>
-      <item>
-        <attribute name="label" translatable="yes">_Preferences</attribute>
-        <attribute name="action">session.show-preferences</attribute>
-      </item>
       <item>
         <attribute name="label" translatable="yes">_Keyboard Shortcuts</attribute>
         <attribute name="action">app.shortcuts</attribute>
@@ -34,37 +30,70 @@
 
         <child>
           <object class="AdwNavigationPage">
-            <property name="tag">chats</property>
+            <property name="tag">home</property>
             <property name="title" translatable="yes">Chats</property>
 
             <child>
+              <object class="AdwToolbarView">
+                <child type="bottom">
+                  <object class="PaplSidebarTabBar" id="tab_bar">
+                    <binding name="session">
+                      <lookup name="session">PaplSidebar</lookup>
+                    </binding>
+                  </object>
+                </child>
+
+                <property name="content">
+                  <object class="AdwViewStack" id="main_stack">
+                    <property name="vexpand">True</property>
+
+                    <child>
+                      <object class="AdwViewStackPage">
+                        <property name="name">contacts</property>
+                        <property name="title" translatable="yes">Contacts</property>
+                        <property name="icon-name">system-users-symbolic</property>
+
+                        <property name="child">
+                          <object class="AdwToolbarView">
+                            <child type="top">
+                              <object class="AdwHeaderBar">
+                                <property name="title-widget">
+                                  <object class="GtkLabel">
+                                    <style>
+                                      <class name="title"/>
+                                    </style>
+                                    <property name="label" translatable="yes">Contacts</property>
+                                  </object>
+                                </property>
+                              </object>
+                            </child>
+
+                            <property name="content">
+                              <object class="PaplSidebarContacts" id="contacts">
+                                <binding name="session">
+                                  <lookup name="session">PaplSidebar</lookup>
+                                </binding>
+                              </object>
+                            </property>
+                          </object>
+                        </property>
+
+                      </object>
+                    </child>
+
+                    <child>
+                      <object class="AdwViewStackPage">
+                        <property name="name">chats</property>
+                        <property name="title" translatable="yes">Chats</property>
+                        <property name="icon-name">all-chats-symbolic</property>
+
+                        <property name="child">
               <object class="AdwToolbarView" id="main_view">
                 <child type="top">
                   <object class="GtkOverlay">
 
                     <child>
                       <object class="AdwHeaderBar">
-
-                        <child>
-                          <object class="GtkButton">
-                            <style>
-                              <class name="image-button"/>
-                            </style>
-                            <property name="action-name">sidebar.show-sessions</property>
-
-                            <child>
-                              <object class="PaplAvatar">
-                                <property name="size">24</property>
-                                <binding name="item">
-                                  <lookup name="me" type="ClientStateSession">
-                                    <lookup name="session">PaplSidebar</lookup>
-                                  </lookup>
-                                </binding>
-                              </object>
-                            </child>
-
-                          </object>
-                        </child>
 
                         <property name="title-widget">
                           <object class="GtkStack" id="title_stack">
@@ -192,33 +221,55 @@
                 </child>
 
                 <child type="top">
-                  <object class="PaplSidebarChatFolderBar" id="folder_bar">
-                    <binding name="chat-folder-list">
-                      <lookup name="chat-folder-list" type="ClientStateSession">
-                        <lookup name="session">PaplSidebar</lookup>
-                      </lookup>
-                    </binding>
-
-                  </object>
+                  <object class="PaplSidebarChatFolderBar" id="folder_bar"/>
                 </child>
 
                 <child>
-                  <object class="GtkScrolledWindow">
+                  <object class="AdwViewStack" id="chat_stack">
                     <property name="vexpand">True</property>
-                    <property name="hscrollbar-policy">never</property>
+                  </object>
+                </child>
+
+              </object>
+                        </property>
+                      </object>
+                    </child>
 
                     <child>
-                      <object class="PaplSidebarChatList">
-                        <binding name="chat-list">
-                          <lookup name="selected-chat-list">folder_bar</lookup>
-                        </binding>
-                        <property name="selected-chat" bind-source="PaplSidebar" bind-property="selected-chat" bind-flags="sync-create|bidirectional"/>
-                        <property name="compact" bind-source="PaplSidebar" bind-property="compact" bind-flags="sync-create"/>
+                      <object class="AdwViewStackPage">
+                        <property name="name">settings</property>
+                        <property name="title" translatable="yes">Settings</property>
+
+                        <property name="child">
+                          <object class="AdwToolbarView">
+                            <child type="top">
+                              <object class="AdwHeaderBar">
+                                <property name="title-widget">
+                                  <object class="GtkLabel">
+                                    <style>
+                                      <class name="title"/>
+                                    </style>
+                                    <property name="label" translatable="yes">Settings</property>
+                                  </object>
+                                </property>
+                              </object>
+                            </child>
+
+                            <property name="content">
+                              <object class="PaplSidebarSettings" id="settings">
+                                <binding name="session">
+                                  <lookup name="session">PaplSidebar</lookup>
+                                </binding>
+                              </object>
+                            </property>
+                          </object>
+                        </property>
+
                       </object>
                     </child>
 
                   </object>
-                </child>
+                </property>
 
               </object>
             </child>
@@ -237,26 +288,6 @@
                   <lookup name="session">PaplSidebar</lookup>
                 </binding>
                 <signal name="close" handler="close_search" swapped="true"/>
-              </object>
-            </child>
-
-          </object>
-        </child>
-
-        <child>
-          <object class="AdwNavigationPage">
-            <property name="tag">sessions</property>
-            <property name="title" translatable="yes">Sessions</property>
-
-            <child>
-              <object class="PaplSessionSwitcher">
-                <binding name="client-manager">
-                  <lookup name="client-manager" type="Client">
-                    <lookup name="client" type="ClientStateSession">
-                      <lookup name="session">PaplSidebar</lookup>
-                    </lookup>
-                  </lookup>
-                </binding>
               </object>
             </child>
 

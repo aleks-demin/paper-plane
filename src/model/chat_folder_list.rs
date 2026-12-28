@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use gio::subclass::prelude::*;
@@ -18,6 +19,11 @@ mod imp {
     #[properties(wrapper_type = super::ChatFolderList)]
     pub(crate) struct ChatFolderList {
         pub(super) list: RefCell<Vec<model::ChatList>>,
+        pub(super) folders: RefCell<HashMap<ChatFolderId, model::ChatFolder>>,
+        pub(super) pending_positions:
+            RefCell<HashMap<ChatFolderId, Vec<(model::Chat, tdlib::types::ChatPosition)>>>,
+        pub(super) pending_unread_chat_counts: RefCell<HashMap<ChatFolderId, (i32, i32)>>,
+        pub(super) pending_unread_message_counts: RefCell<HashMap<ChatFolderId, i32>>,
         #[property(get, set, construct_only)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         #[property(get, set, construct_only)]
@@ -130,28 +136,78 @@ impl ChatFolderList {
         self.session().unwrap()
     }
 
-    pub(crate) fn get_or_create(&self, id: ChatFolderId) -> model::ChatList {
-        let mut list = self.imp().list.borrow_mut();
-        list.iter()
-            .find(|chat_list| chat_list.list_type().chat_folder_id().unwrap() == id)
-            .cloned()
-            .unwrap_or_else(|| {
-                let chat_list = model::ChatList::new(
-                    &self.session_(),
-                    tdlib::enums::ChatList::Folder(tdlib::types::ChatListFolder {
-                        chat_folder_id: id,
-                    }),
-                );
+    pub(crate) fn folder(&self, id: ChatFolderId) -> Option<model::ChatFolder> {
+        self.imp().folders.borrow().get(&id).cloned()
+    }
 
-                list.push(chat_list.to_owned());
-                let position = list.len() as u32;
-
-                drop(list);
-
-                self.items_changed(position, 0, 1);
-
+    pub(crate) fn folders(&self) -> Vec<model::ChatFolder> {
+        let imp = self.imp();
+        let folders = imp.folders.borrow();
+        imp.list
+            .borrow()
+            .iter()
+            .filter_map(|chat_list| {
                 chat_list
+                    .list_type()
+                    .chat_folder_id()
+                    .and_then(|id| folders.get(&id).cloned())
             })
+            .collect()
+    }
+
+    pub(crate) fn get(&self, id: ChatFolderId) -> Option<model::ChatList> {
+        self.imp()
+            .list
+            .borrow()
+            .iter()
+            .find(|chat_list| chat_list.list_type().chat_folder_id() == Some(id))
+            .cloned()
+    }
+
+    pub(crate) fn update_chat_position(
+        &self,
+        id: ChatFolderId,
+        chat: &model::Chat,
+        position: &tdlib::types::ChatPosition,
+    ) {
+        if let Some(chat_list) = self.get(id) {
+            chat_list.update_chat_position(chat, position);
+        } else {
+            self.imp()
+                .pending_positions
+                .borrow_mut()
+                .entry(id)
+                .or_default()
+                .push((chat.clone(), position.clone()));
+        }
+    }
+
+    pub(crate) fn set_unread_chat_count(
+        &self,
+        id: ChatFolderId,
+        count: i32,
+        unmuted_count: i32,
+    ) {
+        if let Some(chat_list) = self.get(id) {
+            chat_list.set_unread_chat_count(count);
+            chat_list.set_unread_unmuted_chat_count(unmuted_count);
+        } else {
+            self.imp()
+                .pending_unread_chat_counts
+                .borrow_mut()
+                .insert(id, (count, unmuted_count));
+        }
+    }
+
+    pub(crate) fn set_unread_message_count(&self, id: ChatFolderId, count: i32) {
+        if let Some(chat_list) = self.get(id) {
+            chat_list.set_unread_message_count(count);
+        } else {
+            self.imp()
+                .pending_unread_message_counts
+                .borrow_mut()
+                .insert(id, count);
+        }
     }
 
     fn internal_get_or_create(&self, id: ChatFolderId, position: u32) -> model::ChatList {
@@ -163,7 +219,7 @@ impl ChatFolderList {
             .iter()
             .cloned()
             .enumerate()
-            .find(|(_, chat_list)| chat_list.list_type().chat_folder_id().unwrap() == id)
+            .find(|(_, chat_list)| chat_list.list_type().chat_folder_id() == Some(id))
         {
             Some((old_position, chat_list)) => {
                 if position as usize != old_position {
@@ -217,7 +273,7 @@ impl ChatFolderList {
             let imp = self.imp();
 
             let removed_positions: Vec<usize> = {
-                let mut order = self.imp().list.borrow_mut();
+                let mut order = imp.list.borrow_mut();
 
                 let removed_positions: Vec<usize> = order
                     .iter()
@@ -242,6 +298,33 @@ impl ChatFolderList {
                 removed_positions
             };
 
+            let removed_ids: Vec<ChatFolderId> = imp
+                .folders
+                .borrow()
+                .keys()
+                .copied()
+                .filter(|old_id| {
+                    !update
+                        .chat_folders
+                        .iter()
+                        .map(|info| info.id)
+                        .any(|new_id| new_id == *old_id)
+                })
+                .collect();
+
+            imp.folders
+                .borrow_mut()
+                .retain(|id, _| !removed_ids.contains(id));
+            imp.pending_positions
+                .borrow_mut()
+                .retain(|id, _| !removed_ids.contains(id));
+            imp.pending_unread_chat_counts
+                .borrow_mut()
+                .retain(|id, _| !removed_ids.contains(id));
+            imp.pending_unread_message_counts
+                .borrow_mut()
+                .retain(|id, _| !removed_ids.contains(id));
+
             // Emit in descending order so that the positions stay valid
             // after each emission.
             removed_positions.into_iter().rev().for_each(|position| {
@@ -253,13 +336,105 @@ impl ChatFolderList {
                 .into_iter()
                 .enumerate()
                 .for_each(|(position, info)| {
-                    let chat_list = self.internal_get_or_create(info.id, position as u32);
+                    let existing_folder = imp.folders.borrow().get(&info.id).cloned();
+                    if let Some(folder) = existing_folder {
+                        folder.update_info(&info);
+                    } else {
+                        let folder = model::ChatFolder::new(&self.session_(), &info);
+                        imp.folders.borrow_mut().insert(info.id, folder);
+                    }
 
+                    let chat_list = self.internal_get_or_create(info.id, position as u32);
                     chat_list.set_title(info.name.text.text.as_str());
                     chat_list.set_icon(info.icon.name.as_str());
+
+                    if let Some(positions) = imp.pending_positions.borrow_mut().remove(&info.id) {
+                        for (chat, position) in positions {
+                            chat_list.update_chat_position(&chat, &position);
+                        }
+                    }
+                    if let Some((count, unmuted_count)) =
+                        imp.pending_unread_chat_counts.borrow_mut().remove(&info.id)
+                    {
+                        chat_list.set_unread_chat_count(count);
+                        chat_list.set_unread_unmuted_chat_count(unmuted_count);
+                    }
+                    if let Some(count) = imp
+                        .pending_unread_message_counts
+                        .borrow_mut()
+                        .remove(&info.id)
+                    {
+                        chat_list.set_unread_message_count(count);
+                    }
                 });
 
             imp.set_main_chat_list_position(update.main_chat_list_position);
         }
+    }
+
+    fn visual_chat_lists(&self) -> Vec<model::ChatList> {
+        let imp = self.imp();
+        let mut result = imp.list.borrow().clone();
+        let main_position = self.main_chat_list_position().max(0) as usize;
+        result.insert(
+            main_position.min(result.len()),
+            self.main_chat_list().unwrap(),
+        );
+        result
+    }
+
+    pub(crate) fn can_move_folder(&self, id: ChatFolderId, delta: i32) -> bool {
+        let visual = self.visual_chat_lists();
+        let Some(position) = visual
+            .iter()
+            .position(|list| list.list_type().chat_folder_id() == Some(id))
+        else {
+            return false;
+        };
+
+        let target = position as i32 + delta;
+        target >= 0 && target < visual.len() as i32
+    }
+
+    pub(crate) async fn move_folder(
+        &self,
+        id: ChatFolderId,
+        delta: i32,
+    ) -> Result<(), tdlib::types::Error> {
+        let mut visual = self.visual_chat_lists();
+        let Some(position) = visual
+            .iter()
+            .position(|list| list.list_type().chat_folder_id() == Some(id))
+        else {
+            return Ok(());
+        };
+
+        let target = position as i32 + delta;
+        if target < 0 || target >= visual.len() as i32 {
+            return Ok(());
+        }
+
+        visual.swap(position, target as usize);
+
+        let mut folder_ids = Vec::new();
+        let mut main_chat_list_position = 0;
+        for (position, list) in visual.iter().enumerate() {
+            match list.list_type().0 {
+                tdlib::enums::ChatList::Main => {
+                    main_chat_list_position = position as i32;
+                }
+                tdlib::enums::ChatList::Folder(data) => {
+                    folder_ids.push(data.chat_folder_id);
+                }
+                _ => {}
+            }
+        }
+
+        tdlib::functions::reorder_chat_folders(
+            folder_ids,
+            main_chat_list_position,
+            self.session_().client_().id(),
+        )
+        .await
     }
 }

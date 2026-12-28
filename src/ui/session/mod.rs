@@ -1,10 +1,8 @@
+mod chat_folder;
 mod contacts_window;
 mod content;
 mod playback_manager;
-mod preferences_dialog;
-mod row;
 mod sidebar;
-mod switcher;
 
 use std::cell::OnceCell;
 use std::sync::OnceLock;
@@ -16,6 +14,11 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::CompositeTemplate;
 
+pub(crate) use self::chat_folder::folder_icon_name;
+pub(crate) use self::chat_folder::ChatFolderChatPicker;
+pub(crate) use self::chat_folder::ChatFolderDialog;
+pub(crate) use self::chat_folder::ChatFolderIconPicker;
+pub(crate) use self::chat_folder::ChatFolderMembershipDialog;
 pub(crate) use self::contacts_window::ContactsWindow;
 pub(crate) use self::contacts_window::Row as ContactRow;
 pub(crate) use self::content::AnimationTile;
@@ -30,14 +33,14 @@ pub(crate) use self::content::MediaPicture;
 pub(crate) use self::content::MediaThumbnail;
 pub(crate) use self::content::MediaTile;
 pub(crate) use self::content::MediaViewer;
+pub(crate) use self::content::MessageAnimation;
 pub(crate) use self::content::MessageBodyExt;
 pub(crate) use self::content::MessageBubble;
+pub(crate) use self::content::MessageCaption;
 pub(crate) use self::content::MessageDocument;
 pub(crate) use self::content::MessageDocumentStatusIndicator;
 pub(crate) use self::content::MessageIndicators;
-pub(crate) use self::content::MessageCaption;
 pub(crate) use self::content::MessageLocation;
-pub(crate) use self::content::MessageAnimation;
 pub(crate) use self::content::MessageMedia;
 pub(crate) use self::content::MessageReactions;
 pub(crate) use self::content::MessageReply;
@@ -54,15 +57,15 @@ pub(crate) use self::content::SendMediaWindow;
 pub(crate) use self::content::ViewerEntry;
 pub(crate) use self::content::ViewerItem;
 use self::playback_manager::PlaybackManager;
-pub(crate) use self::preferences_dialog::PreferencesDialog;
-pub(crate) use self::row::Row;
+pub(crate) use self::sidebar::AppearanceSettings as SidebarAppearanceSettings;
 pub(crate) use self::sidebar::Avatar as SidebarAvatar;
 pub(crate) use self::sidebar::ChatFolderBar as SidebarChatFolderBar;
-pub(crate) use self::sidebar::ChatFolderIcon as SidebarChatFolderIcon;
-pub(crate) use self::sidebar::ChatFolderRow as SidebarChatFolderRow;
-pub(crate) use self::sidebar::ChatFolderSelection as SidebarChatFolderSelection;
 pub(crate) use self::sidebar::ChatList as SidebarChatList;
+pub(crate) use self::sidebar::Contacts as SidebarContacts;
+pub(crate) use self::sidebar::DataStorageSettings as SidebarDataStorageSettings;
+pub(crate) use self::sidebar::GeneralSettings as SidebarGeneralSettings;
 pub(crate) use self::sidebar::MiniThumbnail as SidebarMiniThumbnail;
+pub(crate) use self::sidebar::ProfileSettings as SidebarProfileSettings;
 pub(crate) use self::sidebar::Row as SidebarRow;
 pub(crate) use self::sidebar::Search as SidebarSearch;
 pub(crate) use self::sidebar::SearchItemRow as SidebarSearchItemRow;
@@ -72,7 +75,9 @@ pub(crate) use self::sidebar::SearchSectionRow as SidebarSearchSectionRow;
 pub(crate) use self::sidebar::SearchSectionType as SidebarSearchSectionType;
 pub(crate) use self::sidebar::Selection as SidebarSelection;
 pub(crate) use self::sidebar::Sidebar;
-pub(crate) use self::switcher::Switcher;
+pub(crate) use self::sidebar::TabBar as SidebarTabBar;
+pub(crate) use self::sidebar::Settings as SidebarSettings;
+
 use crate::model;
 use crate::types::ChatId;
 use crate::ui;
@@ -108,14 +113,6 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
 
-            klass.install_action("session.show-preferences", None, move |session, _, _| {
-                ui::PreferencesDialog::from(session).present(
-                    session
-                        .root()
-                        .and_then(|r| r.downcast::<gtk::Window>().ok())
-                        .as_ref(),
-                );
-            });
             klass.install_action("session.show-contacts", None, move |widget, _, _| {
                 let parent = widget.root().and_then(|r| r.downcast().ok());
                 let contacts = ui::ContactsWindow::new(parent.as_ref(), widget.clone());
@@ -165,6 +162,69 @@ mod imp {
                         .build(),
                 ]
             })
+        }
+
+        fn constructed(&self) {
+            self.parent_constructed();
+
+            let obj = self.obj();
+            self.sidebar.connect_contact_activated(clone!(
+                #[weak]
+                obj,
+                move |_, user_id| {
+                    obj.imp().split_view.set_show_content(true);
+                    obj.select_chat(user_id);
+                }
+            ));
+
+            self.sidebar.connect_settings_page_requested(clone!(
+                #[weak]
+                obj,
+                move |_, page| match page {
+                    "profile-settings" => {
+                        if let Some(session) = obj.model() {
+                            obj.imp().content.show_profile_settings(&session);
+                            obj.imp().split_view.set_show_content(true);
+                        }
+                    }
+                    "general-settings" => {
+                        obj.imp().content.show_general_settings();
+                        obj.imp().split_view.set_show_content(true);
+                    }
+                    "appearance-settings" => {
+                        obj.imp().content.show_appearance_settings();
+                        obj.imp().split_view.set_show_content(true);
+                    }
+                    "data-storage-settings" => {
+                        if let Some(session) = obj.model() {
+                            obj.imp().content.show_data_storage_settings(&session);
+                            obj.imp().split_view.set_show_content(true);
+                        }
+                    }
+                    _ => {}
+                }
+            ));
+
+            self.sidebar.connect_settings_page_dismissed(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.imp().content.hide_settings_page();
+                    obj.imp().sidebar.clear_selected_settings_option();
+                    obj.imp().split_view.set_show_content(false);
+                }
+            ));
+
+            self.split_view.connect_show_content_notify(clone!(
+                #[weak]
+                obj,
+                move |split_view| {
+                    if !split_view.shows_content() {
+                        obj.imp().content.hide_settings_page();
+                        obj.imp().sidebar.clear_selected_settings_option();
+                    }
+                }
+            ));
         }
 
         fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {

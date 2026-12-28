@@ -1,0 +1,22 @@
+using Gtk 4.0;
+using Adw 1;
+
+
+template $PaplGeneralSettings : Adw.Bin {
+  child: Adw.PreferencesPage {
+    vexpand: true;
+    hexpand: true;
+
+    Adw.PreferencesGroup {
+      Adw.ActionRow {
+        title: _("Run in Background");
+        subtitle: _("Keep receiving notifications after closing the window");
+        activatable-widget: run_in_background_switch;
+
+        Switch run_in_background_switch {
+          valign: center;
+        }
+      }
+    }
+  };
+}

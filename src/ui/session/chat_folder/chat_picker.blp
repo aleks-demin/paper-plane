@@ -1,0 +1,84 @@
+using Gtk 4.0;
+using Adw 1;
+
+
+template $PaplChatFolderChatPicker {
+  layout-manager: BinLayout {};
+
+  Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {
+      show-start-title-buttons: false;
+      show-end-title-buttons: false;
+
+      [end]
+      Button done_button {
+        label: _("Done");
+        styles ["suggested-action"]
+        clicked => $on_done_clicked() swapped;
+      }
+    }
+
+    [top]
+    Box {
+      margin-top: 6;
+      margin-bottom: 6;
+      margin-start: 12;
+      margin-end: 12;
+
+      SearchEntry search_entry {
+        placeholder-text: _("Search");
+        search-changed => $on_search_changed() swapped;
+      }
+    }
+
+    content: Stack stack {
+      StackPage {
+        name: "loading";
+
+        child: Box {
+          halign: center;
+          valign: center;
+
+          Spinner {}
+        };
+      }
+
+      StackPage {
+        name: "results";
+
+        child: ScrolledWindow {
+          hscrollbar-policy: never;
+          vexpand: true;
+
+          child: Adw.Clamp {
+            maximum-size: 600;
+            tightening-threshold: 600;
+
+            child: ListBox list_box {
+              styles ["boxed-list"]
+              selection-mode: none;
+              row-activated => $on_row_activated() swapped;
+
+              margin-top: 12;
+              margin-bottom: 12;
+              margin-start: 12;
+              margin-end: 12;
+            };
+          };
+        };
+      }
+
+      StackPage {
+        name: "empty";
+
+        child: Adw.StatusPage {
+          icon-name: "system-search-symbolic";
+          title: _("No Chats Found");
+          description: _("Try a different search.");
+          styles ["compact"]
+        };
+      }
+    };
+  }
+}

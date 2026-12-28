@@ -21,10 +21,20 @@
   background: @accent_color;
 }
 
-chatfoldericon .unread-mask {
-  border-radius: 9999px;
-  background-color: @window_bg_color;
-  padding: 1px;
+sidebartabbar {
+  padding: 6px;
+  border-top: 1px solid alpha(currentColor, 0.15);
+}
+
+sidebartabbar > button {
+  min-height: 42px;
+  padding: 4px 6px;
+  border-radius: 12px;
+}
+
+sidebartabbar > button:checked {
+  background-color: alpha(@accent_bg_color, 0.15);
+  color: @accent_color;
 }
 
 headerbar .two-line-window-title {
@@ -40,29 +50,6 @@ headerbar .unread-label {
   font-size: x-small;
   font-weight: bold;
   font-feature-settings: "tnum";
-}
-
-chatfoldericon .unread-label {
-  border-radius: 9999px;
-  background-color: @accent_bg_color;
-  color: @accent_fg_color;
-  padding: 0 4px;
-  font-size: smaller;
-  font-weight: bold;
-  font-feature-settings: "tnum";
-}
-
-chatfolderbar .navigation-tabbar {
-  margin: -3px 5px;
-}
-
-chatfolderbar .navigation-tabbar row {
-  margin: 0 1px;
-  padding: 0;
-}
-
-chatfolderbar .navigation-tabbar row chatfolderrow {
-  padding: 6px;
 }
 
 .unread-count {
@@ -907,4 +894,12 @@ button.sponsored-action.sponsored-accent-7 { background-color: alpha(#f2c94c, 0.
   .scroll-to-bottom {
     box-shadow: 0 0 0 1px @borders;
   }
+}
+
+.edit-avatar-badge {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  border-radius: 9999px;
+  padding: 5px;
+  box-shadow: 0 0 0 2px @window_bg_color;
 }

@@ -21,5 +21,21 @@ template $Content : Adw.Bin {
     $PaplChatHistory chat_history {
       chat: bind template.chat;
     }
+
+    Adw.ToolbarView settings_view {
+      [top]
+      Adw.HeaderBar settings_header_bar {
+        title-widget: Label settings_title_label {};
+
+        [end]
+        Button profile_save_button {
+          label: _("Save");
+          styles ["suggested-action"]
+          visible: false;
+        }
+      }
+
+      content: Stack settings_stack {};
+    }
   }
 }

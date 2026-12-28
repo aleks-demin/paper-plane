@@ -25,6 +25,10 @@
 
     <file compressed="true" preprocess="xml-stripblanks">session/contacts_window/mod.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/contacts_window/row.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/chat_folder/chat_picker.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/chat_folder/dialog.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/chat_folder/icon_picker.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/chat_folder/membership_dialog.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/chat_action_bar.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/chat_history.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/chat_info_window.ui</file>
@@ -53,21 +57,22 @@
     <file compressed="true" preprocess="xml-stripblanks">session/content/mod.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/send_media_window.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/mod.ui</file>
-    <file compressed="true" preprocess="xml-stripblanks">session/preferences_dialog.ui</file>
-    <file compressed="true" preprocess="xml-stripblanks">session/row.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/sidebar/appearance_settings.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/sidebar/avatar.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/sidebar/chat_folder/bar.ui</file>
-    <file compressed="true" preprocess="xml-stripblanks">session/sidebar/chat_folder/icon.ui</file>
-    <file compressed="true" preprocess="xml-stripblanks">session/sidebar/chat_folder/row.ui</file>
-    <file compressed="true" preprocess="xml-stripblanks">session/sidebar/chat_folder/row_menu.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/sidebar/data_storage_settings.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/sidebar/chat_list.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/sidebar/contacts.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/sidebar/general_settings.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/sidebar/mod.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/sidebar/profile_settings.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/sidebar/row.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/sidebar/row_menu.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/sidebar/search/item_row.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/sidebar/search/mod.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/sidebar/search/section_row.ui</file>
-    <file compressed="true" preprocess="xml-stripblanks">session/switcher.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/sidebar/settings.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/sidebar/tab_bar.ui</file>
 
   </gresource>
 </gresources>

@@ -1,0 +1,149 @@
+using Gtk 4.0;
+using Adw 1;
+
+
+template $PaplChatFolderDialog : Adw.Dialog {
+  title: _("New Folder");
+  content-width: 420;
+  content-height: 640;
+
+  child: Adw.ToastOverlay {
+    child: Adw.NavigationView navigation_view {
+      Adw.NavigationPage editor_page {
+        tag: "editor";
+        title: _("New Folder");
+        can-pop: false;
+
+        child: Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            show-start-title-buttons: false;
+            show-end-title-buttons: false;
+
+            [start]
+            Button cancel_button {
+              label: _("Cancel");
+              clicked => $on_cancel_clicked() swapped;
+            }
+
+            [end]
+            Button save_button {
+              label: _("Save");
+              styles ["suggested-action"]
+              sensitive: false;
+              clicked => $on_save_clicked() swapped;
+            }
+          }
+
+          content: Stack stack {
+            StackPage {
+              name: "loading";
+
+              child: Box {
+                halign: center;
+                valign: center;
+
+                Spinner {}
+              };
+            }
+
+            StackPage {
+              name: "error";
+
+              child: Adw.StatusPage {
+                icon-name: "dialog-warning-symbolic";
+                title: _("Failed to Load Folder");
+                description: _("The folder could not be loaded.");
+
+                child: Button retry_button {
+                  label: _("Retry");
+                  halign: center;
+                  clicked => $on_retry_clicked() swapped;
+                };
+              };
+            }
+
+            StackPage {
+              name: "form";
+
+              child: Adw.PreferencesPage {
+                Adw.PreferencesGroup {
+                  title: _("General");
+
+                  Adw.EntryRow name_row {
+                    title: _("Name");
+                    max-length: 12;
+                    show-apply-button: false;
+                    notify::text => $on_name_changed() swapped;
+                  }
+
+                  Adw.ActionRow icon_row {
+                    title: _("Icon");
+                    activatable: true;
+                    activated => $on_icon_row_activated() swapped;
+                  }
+                }
+
+                Adw.PreferencesGroup {
+                  title: _("Chats");
+
+                  Adw.ActionRow included_row {
+                    title: _("Included Chats");
+                    activatable: true;
+                    activated => $on_included_row_activated() swapped;
+                  }
+
+                  Adw.ActionRow excluded_row {
+                    title: _("Excluded Chats");
+                    activatable: true;
+                    activated => $on_excluded_row_activated() swapped;
+                  }
+                }
+
+                Adw.PreferencesGroup {
+                  title: _("Include");
+
+                  Adw.SwitchRow contacts_switch {
+                    title: _("Contacts");
+                  }
+
+                  Adw.SwitchRow non_contacts_switch {
+                    title: _("Non-Contacts");
+                  }
+
+                  Adw.SwitchRow bots_switch {
+                    title: _("Bots");
+                  }
+
+                  Adw.SwitchRow groups_switch {
+                    title: _("Groups");
+                  }
+
+                  Adw.SwitchRow channels_switch {
+                    title: _("Channels");
+                  }
+                }
+
+                Adw.PreferencesGroup {
+                  title: _("Exclude");
+
+                  Adw.SwitchRow muted_switch {
+                    title: _("Muted Chats");
+                  }
+
+                  Adw.SwitchRow read_switch {
+                    title: _("Read Chats");
+                  }
+
+                  Adw.SwitchRow archived_switch {
+                    title: _("Archived Chats");
+                  }
+                }
+              };
+            }
+          };
+        };
+      }
+    };
+  };
+}

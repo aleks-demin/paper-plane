@@ -1,0 +1,136 @@
+using Gtk 4.0;
+using Adw 1;
+
+
+menu add_account_menu {
+  section {
+    item {
+      label: _("_Production Server");
+      action: "app.new-login-production-server";
+    }
+
+    item {
+      label: _("_Test Server");
+      action: "app.new-login-test-server";
+    }
+  }
+}
+
+template $PaplSidebarSettings : Adw.Bin {
+  child: Adw.PreferencesPage {
+    vexpand: true;
+    hexpand: true;
+
+    Adw.PreferencesGroup {
+      Adw.ActionRow profile_row {
+        activatable: true;
+        action-name: "sidebar.show-profile-settings";
+        subtitle-lines: 2;
+
+        [prefix]
+        $PaplAvatar profile_avatar {
+          size: 48;
+          item: bind template.session as <$ClientStateSession>.me;
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+          styles ["dim-label"]
+        }
+      }
+    }
+
+    Adw.PreferencesGroup {
+      ListBox accounts_list {
+        styles ["boxed-list"]
+        selection-mode: none;
+        row-activated => $on_account_row_activated() swapped;
+
+        ListBoxRow add_account_row {
+          activatable: false;
+          selectable: false;
+
+          child: MenuButton add_account_button {
+            styles ["flat"]
+            menu-model: add_account_menu;
+            always-show-arrow: false;
+            hexpand: true;
+
+            child: Box {
+              spacing: 12;
+              margin-top: 12;
+              margin-bottom: 12;
+              margin-start: 12;
+              margin-end: 12;
+
+              Image {
+                icon-name: "list-add-symbolic";
+                valign: center;
+              }
+
+              Label {
+                label: _("Add Account");
+                xalign: 0;
+                hexpand: true;
+              }
+            };
+          };
+        }
+      }
+    }
+
+    Adw.PreferencesGroup {
+      Adw.ActionRow general_row {
+        title: _("General");
+        activatable: true;
+        action-name: "sidebar.show-general-settings";
+
+        [prefix]
+        Image {
+          icon-name: "preferences-system-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+          styles ["dim-label"]
+        }
+      }
+
+      Adw.ActionRow appearance_row {
+        title: _("Appearance");
+        activatable: true;
+        action-name: "sidebar.show-appearance-settings";
+
+        [prefix]
+        Image {
+          icon-name: "applications-graphics-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+          styles ["dim-label"]
+        }
+      }
+
+      Adw.ActionRow data_storage_row {
+        title: _("Data and Storage");
+        activatable: true;
+        action-name: "sidebar.show-data-storage-settings";
+
+        [prefix]
+        Image {
+          icon-name: "drive-harddisk-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+          styles ["dim-label"]
+        }
+      }
+    }
+  };
+}

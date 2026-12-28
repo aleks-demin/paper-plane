@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 
@@ -33,6 +34,16 @@ mod imp {
         pub(super) avatar: RefCell<Option<model::Avatar>>,
         #[property(get)]
         pub(super) status: RefCell<model::BoxedUserStatus>,
+        #[property(get)]
+        pub(super) accent_color_id: Cell<i32>,
+        #[property(get)]
+        pub(super) bio: RefCell<String>,
+        #[property(get)]
+        pub(super) birthdate_day: Cell<i32>,
+        #[property(get)]
+        pub(super) birthdate_month: Cell<i32>,
+        #[property(get)]
+        pub(super) birthdate_year: Cell<i32>,
     }
 
     #[glib::object_subclass]
@@ -82,6 +93,7 @@ impl User {
         imp.avatar
             .replace(td_user.profile_photo.map(model::Avatar::from));
         imp.status.replace(model::BoxedUserStatus(td_user.status));
+        imp.accent_color_id.set(td_user.accent_color_id);
 
         obj
     }
@@ -146,6 +158,53 @@ impl User {
         self.notify_status();
     }
 
+    fn set_accent_color_id(&self, accent_color_id: i32) {
+        if self.imp().accent_color_id.get() == accent_color_id {
+            return;
+        }
+        self.imp().accent_color_id.set(accent_color_id);
+        self.notify_accent_color_id();
+    }
+
+    pub(crate) fn update_bio(&self, bio: String) {
+        if *self.imp().bio.borrow() == bio {
+            return;
+        }
+        self.imp().bio.replace(bio);
+        self.notify_bio();
+    }
+
+    pub(crate) fn update_birthdate(&self, day: i32, month: i32, year: i32) {
+        let imp = self.imp();
+        if imp.birthdate_day.get() != day {
+            imp.birthdate_day.set(day);
+            self.notify_birthdate_day();
+        }
+        if imp.birthdate_month.get() != month {
+            imp.birthdate_month.set(month);
+            self.notify_birthdate_month();
+        }
+        if imp.birthdate_year.get() != year {
+            imp.birthdate_year.set(year);
+            self.notify_birthdate_year();
+        }
+    }
+
+    pub(crate) fn update_full_info(&self, user_full_info: tdlib::types::UserFullInfo) {
+        self.update_bio(
+            user_full_info
+                .bio
+                .map(|bio| bio.text)
+                .unwrap_or_default(),
+        );
+
+        if let Some(birthdate) = user_full_info.birthdate {
+            self.update_birthdate(birthdate.day, birthdate.month, birthdate.year);
+        } else {
+            self.update_birthdate(0, 0, 0);
+        }
+    }
+
     pub(crate) fn update(&self, td_user: tdlib::types::User) {
         self.set_type(model::BoxedUserType(td_user.r#type));
         self.set_first_name(td_user.first_name);
@@ -159,6 +218,7 @@ impl User {
         self.set_phone_number(td_user.phone_number);
         self.set_status(model::BoxedUserStatus(td_user.status));
         self.set_avatar(td_user.profile_photo.map(Into::into));
+        self.set_accent_color_id(td_user.accent_color_id);
     }
 
     pub(crate) fn update_status(&self, status: tdlib::enums::UserStatus) {

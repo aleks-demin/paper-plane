@@ -2,13 +2,13 @@ use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
+use adw::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
 use glib::closure;
 use gtk::gdk;
 use gtk::glib;
 use gtk::pango;
-use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
@@ -62,6 +62,9 @@ mod imp {
             klass.bind_template();
             klass.bind_template_callbacks();
 
+            klass.install_action("sidebar-row.add-to-folder", None, move |widget, _, _| {
+                widget.show_folder_dialog();
+            });
             klass.install_action("sidebar-row.archive", None, move |widget, _, _| {
                 widget.toggle_chat_is_archived()
             });
@@ -624,6 +627,8 @@ impl Row {
         if let Some(item) = self.item() {
             let chat = item.chat_();
 
+            self.action_set_enabled("sidebar-row.add-to-folder", true);
+
             if chat.is_own_chat() {
                 self.update_archive_actions(false, false);
             } else {
@@ -645,10 +650,23 @@ impl Row {
                 );
             }
         } else {
+            self.action_set_enabled("sidebar-row.add-to-folder", false);
             self.update_archive_actions(false, false);
             self.update_pin_actions(false, false);
             self.update_mark_as_unread_actions(false, false);
         }
+    }
+
+    fn show_folder_dialog(&self) {
+        let Some(item) = self.item() else {
+            return;
+        };
+        let chat = item.chat_();
+        let dialog = ui::ChatFolderMembershipDialog::new(&chat);
+        let parent = self
+            .root()
+            .and_then(|root| root.downcast::<gtk::Window>().ok());
+        dialog.present(parent.as_ref());
     }
 
     fn update_archive_actions(&self, archive: bool, unarchive: bool) {

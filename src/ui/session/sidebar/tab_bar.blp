@@ -1,0 +1,93 @@
+using Gtk 4.0;
+
+
+template $PaplSidebarTabBar : Box {
+  orientation: horizontal;
+  homogeneous: true;
+  spacing: 3;
+
+  ToggleButton contacts_button {
+    hexpand: true;
+    styles ["flat"]
+    tooltip-text: _("Contacts");
+
+    child: Box {
+      orientation: vertical;
+      halign: center;
+      spacing: 2;
+
+      Box {
+        halign: center;
+        width-request: 24;
+        height-request: 24;
+
+        Image {
+          icon-name: "system-users-symbolic";
+          pixel-size: 18;
+          halign: center;
+          valign: center;
+        }
+      }
+
+      Label {
+        label: _("Contacts");
+        ellipsize: end;
+        styles ["caption"]
+      }
+    };
+  }
+
+  ToggleButton chats_button {
+    hexpand: true;
+    styles ["flat"]
+    tooltip-text: _("Chats");
+
+    child: Box {
+      orientation: vertical;
+      halign: center;
+      spacing: 2;
+
+      Box {
+        halign: center;
+        width-request: 24;
+        height-request: 24;
+
+        Image {
+          icon-name: "all-chats-symbolic";
+          pixel-size: 18;
+          halign: center;
+          valign: center;
+        }
+      }
+
+      Label {
+        label: _("Chats");
+        ellipsize: end;
+        styles ["caption"]
+      }
+    };
+  }
+
+  ToggleButton settings_button {
+    hexpand: true;
+    styles ["flat"]
+    tooltip-text: _("Settings");
+
+    child: Box {
+      orientation: vertical;
+      halign: center;
+      spacing: 2;
+
+      $PaplAvatar settings_avatar {
+        size: 24;
+        halign: center;
+      }
+
+      Label {
+        label: _("Settings");
+        ellipsize: end;
+        styles ["caption"]
+      }
+    };
+  }
+}

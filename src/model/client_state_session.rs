@@ -157,11 +157,7 @@ impl ClientStateSession {
     /// Returns the cached texture of the given custom emoji, if it has already
     /// been loaded.
     pub(crate) fn custom_emoji_texture(&self, id: i64) -> Option<gdk::Texture> {
-        self.imp()
-            .custom_emoji_textures
-            .borrow()
-            .get(&id)
-            .cloned()
+        self.imp().custom_emoji_textures.borrow().get(&id).cloned()
     }
 
     /// Requests the texture of the given custom emoji. If it is not cached
@@ -251,6 +247,13 @@ impl ClientStateSession {
             .ok()?
             .ok()?;
         Some(result)
+    }
+
+    /// Returns all known chats sorted by title.
+    pub(crate) fn chats(&self) -> Vec<model::Chat> {
+        let mut chats: Vec<model::Chat> = self.imp().chats.borrow().values().cloned().collect();
+        chats.sort_by_cached_key(|chat| chat.title().to_lowercase());
+        chats
     }
 
     /// Returns the `model::Chat` of the specified id, if present.
@@ -482,8 +485,7 @@ impl ClientStateSession {
             }
             Folder(data) => {
                 self.chat_folder_list()
-                    .get_or_create(data.chat_folder_id)
-                    .update_chat_position(chat, position);
+                    .update_chat_position(data.chat_folder_id, chat, position);
             }
         }
     }
@@ -533,6 +535,8 @@ impl ClientStateSession {
             ChatPosition(ref data) => {
                 self.handle_chat_position_update(&self.chat(data.chat_id), &data.position)
             }
+            ChatAddedToList(ref data) => self.chat(data.chat_id).handle_update(update),
+            ChatRemovedFromList(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatReadInbox(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatReadOutbox(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatDraftMessage(ref data) => {
@@ -609,17 +613,21 @@ impl ClientStateSession {
 
                 match data.chat_list {
                     Main => {
-                        self.main_chat_list()
-                            .set_unread_chat_count(data.unread_count);
+                        let chat_list = self.main_chat_list();
+                        chat_list.set_unread_chat_count(data.unread_count);
+                        chat_list.set_unread_unmuted_chat_count(data.unread_unmuted_count);
                     }
                     Archive => {
-                        self.archive_chat_list()
-                            .set_unread_chat_count(data.unread_count);
+                        let chat_list = self.archive_chat_list();
+                        chat_list.set_unread_chat_count(data.unread_count);
+                        chat_list.set_unread_unmuted_chat_count(data.unread_unmuted_count);
                     }
                     Folder(data_) => {
-                        self.chat_folder_list()
-                            .get_or_create(data_.chat_folder_id)
-                            .set_unread_chat_count(data.unread_count);
+                        self.chat_folder_list().set_unread_chat_count(
+                            data_.chat_folder_id,
+                            data.unread_count,
+                            data.unread_unmuted_count,
+                        );
                     }
                 }
             }
@@ -637,13 +645,17 @@ impl ClientStateSession {
                     }
                     Folder(data_) => {
                         self.chat_folder_list()
-                            .get_or_create(data_.chat_folder_id)
-                            .set_unread_message_count(data.unread_count);
+                            .set_unread_message_count(data_.chat_folder_id, data.unread_count);
                     }
                 }
             }
             User(data) => {
                 self.upsert_user(data.user);
+            }
+            UserFullInfo(data) => {
+                if data.user_id == self.me_().id() {
+                    self.me_().update_full_info(data.user_full_info);
+                }
             }
             UserStatus(data) => {
                 self.user(data.user_id).update_status(data.status);

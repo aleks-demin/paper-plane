@@ -2,47 +2,12 @@ using Gtk 4.0;
 using Adw 1;
 
 
-template $PaplPreferencesDialog : Adw.PreferencesDialog {
-  Adw.PreferencesPage {
-    Adw.PreferencesGroup {
-      title: _("General");
-
-      Adw.ActionRow {
-        title: _("Run in Background");
-        subtitle: _("Keep receiving notifications after closing the window");
-        activatable-widget: run_in_background_switch;
-
-        Switch run_in_background_switch {
-          valign: center;
-        }
-      }
-    }
+template $PaplDataStorageSettings : Adw.Bin {
+  child: Adw.PreferencesPage {
+    vexpand: true;
+    hexpand: true;
 
     Adw.PreferencesGroup {
-      title: _("Color Scheme");
-
-      Adw.ActionRow {
-        title: _("Follow System Colors");
-        activatable-widget: follow_system_colors_switch;
-
-        Switch follow_system_colors_switch {
-          valign: center;
-        }
-      }
-
-      Adw.ActionRow {
-        title: _("Dark Theme");
-        activatable-widget: dark_theme_switch;
-
-        Switch dark_theme_switch {
-          valign: center;
-        }
-      }
-    }
-
-    Adw.PreferencesGroup {
-      title: _("Media");
-
       Adw.ActionRow {
         title: _("Auto-Download Media");
         activatable-widget: auto_download_media_switch;
@@ -103,8 +68,6 @@ template $PaplPreferencesDialog : Adw.PreferencesDialog {
     }
 
     Adw.PreferencesGroup {
-      title: _("Storage");
-
       Adw.ActionRow {
         title: _("Cache Size");
 
@@ -117,10 +80,10 @@ template $PaplPreferencesDialog : Adw.PreferencesDialog {
         styles ["pill"]
 
         label: _("Clear Cache");
-        action-name: "preferences.clear-cache";
+        action-name: "data-storage.clear-cache";
         halign: center;
         margin-top: 24;
       }
     }
-  }
+  };
 }

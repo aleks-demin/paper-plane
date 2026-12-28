@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use glib::subclass::Signal;
@@ -11,6 +12,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use crate::model;
+use crate::types::ChatFolderId;
 use crate::types::ChatId;
 use crate::types::MessageId;
 
@@ -99,6 +101,7 @@ mod imp {
         /// This exists so that reply previews don't issue a TDLib request
         /// every time they are shown.
         pub(super) replied_messages: RefCell<HashMap<(ChatId, MessageId), Option<model::Message>>>,
+        pub(super) folder_ids: RefCell<HashSet<ChatFolderId>>,
         #[property(get, set, construct_only)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         #[property(get, set, construct_only)]
@@ -203,6 +206,16 @@ impl Chat {
             .set(td_chat.last_read_inbox_message_id);
         imp.last_read_outbox_message_id
             .set(td_chat.last_read_outbox_message_id);
+        imp.folder_ids.replace(
+            td_chat
+                .chat_lists
+                .iter()
+                .filter_map(|chat_list| match chat_list {
+                    tdlib::enums::ChatList::Folder(data) => Some(data.chat_folder_id),
+                    _ => None,
+                })
+                .collect(),
+        );
         imp.is_marked_as_unread.set(td_chat.is_marked_as_unread);
         imp.last_message.replace(
             td_chat
@@ -233,6 +246,12 @@ impl Chat {
         let imp = self.imp();
 
         match update {
+            ChatAddedToList(update) => {
+                self.update_chat_list_membership(update.chat_list, true);
+            }
+            ChatRemovedFromList(update) => {
+                self.update_chat_list_membership(update.chat_list, false);
+            }
             ChatAction(update) => {
                 self.actions().handle_update(update);
                 // TODO: Remove this at some point. Widgets should use the `items-changed` signal
@@ -330,6 +349,25 @@ impl Chat {
                 self.set_unread_mention_count(update.unread_mention_count)
             }
             _ => {}
+        }
+    }
+
+    pub(crate) fn chat_folder_ids(&self) -> HashSet<ChatFolderId> {
+        self.imp().folder_ids.borrow().clone()
+    }
+
+    pub(crate) fn set_in_chat_folder(&self, folder_id: ChatFolderId, is_in: bool) {
+        let mut folder_ids = self.imp().folder_ids.borrow_mut();
+        if is_in {
+            folder_ids.insert(folder_id);
+        } else {
+            folder_ids.remove(&folder_id);
+        }
+    }
+
+    fn update_chat_list_membership(&self, chat_list: tdlib::enums::ChatList, is_in: bool) {
+        if let tdlib::enums::ChatList::Folder(data) = chat_list {
+            self.set_in_chat_folder(data.chat_folder_id, is_in);
         }
     }
 
@@ -487,7 +525,9 @@ impl Chat {
         use tdlib::enums::ChatMemberStatus::*;
 
         let chat_type = self.chat_type();
-        let is_channel = chat_type.supergroup().is_some_and(|supergroup| supergroup.is_channel());
+        let is_channel = chat_type
+            .supergroup()
+            .is_some_and(|supergroup| supergroup.is_channel());
         let member_status = match chat_type {
             model::ChatType::Supergroup(supergroup) => Some(supergroup.status()),
             model::ChatType::BasicGroup(group) => Some(group.status()),
