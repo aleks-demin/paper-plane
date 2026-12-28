@@ -94,6 +94,8 @@ mod imp {
         pub(super) messages: RefCell<HashMap<MessageId, glib::WeakRef<model::Message>>>,
         /// The chat history model that currently displays this chat, if any.
         pub(super) history: glib::WeakRef<model::ChatHistoryModel>,
+        /// The forum topic list shared by the widgets displaying this chat.
+        pub(super) forum_topic_list: RefCell<Option<model::ForumTopicList>>,
         /// Cache of the messages that are replied to by the messages of this
         /// chat, keyed by `(chat_id, message_id)`. A value of `None` means
         /// that the replied message doesn't exist (e.g. it was deleted).
@@ -136,6 +138,10 @@ mod imp {
         pub(super) permissions: RefCell<model::BoxedChatPermissions>,
         #[property(get)]
         pub(super) available_reactions: RefCell<model::BoxedChatAvailableReactions>,
+        #[property(get)]
+        pub(super) is_forum: Cell<bool>,
+        #[property(get)]
+        pub(super) view_as_topics: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -236,6 +242,12 @@ impl Chat {
             .replace(model::BoxedChatAvailableReactions(
                 td_chat.available_reactions,
             ));
+        imp.is_forum.set(
+            obj.chat_type()
+                .supergroup()
+                .is_some_and(|supergroup| supergroup.is_forum()),
+        );
+        imp.view_as_topics.set(td_chat.view_as_topics);
 
         obj
     }
@@ -275,6 +287,17 @@ impl Chat {
             }
             ChatPermissions(update) => {
                 self.set_permissions(model::BoxedChatPermissions(update.permissions))
+            }
+            ChatViewAsTopics(update) => self.set_view_as_topics(update.view_as_topics),
+            ForumTopic(update) => {
+                if let Some(list) = self.imp().forum_topic_list.borrow().clone() {
+                    list.handle_topic_update(update);
+                }
+            }
+            ForumTopicInfo(update) => {
+                if let Some(list) = self.imp().forum_topic_list.borrow().clone() {
+                    list.handle_topic_info_update(update.info);
+                }
             }
             ChatAvailableReactions(update) => self.set_available_reactions(
                 model::BoxedChatAvailableReactions(update.available_reactions),
@@ -386,6 +409,46 @@ impl Chat {
     /// Sets the chat history model that displays this chat.
     pub(crate) fn set_history(&self, history: &model::ChatHistoryModel) {
         self.imp().history.set(Some(history));
+    }
+
+    /// Returns the forum topic list of this chat, creating it if needed.
+    ///
+    /// The list is shared between all widgets that display the topics of this
+    /// chat, so that TDLib updates and pagination are consistent everywhere.
+    pub(crate) fn forum_topic_list(&self) -> Option<model::ForumTopicList> {
+        if !self.is_forum() {
+            return None;
+        }
+
+        let mut list = self.imp().forum_topic_list.borrow_mut();
+        if list.is_none() {
+            *list = Some(model::ForumTopicList::new(self));
+        }
+        list.clone()
+    }
+
+    pub(crate) fn set_is_forum(&self, is_forum: bool) {
+        if self.is_forum() == is_forum {
+            return;
+        }
+        self.imp().is_forum.set(is_forum);
+        if !is_forum {
+            self.imp().forum_topic_list.borrow_mut().take();
+        }
+        self.notify_is_forum();
+    }
+
+    fn set_view_as_topics(&self, view_as_topics: bool) {
+        if self.view_as_topics() == view_as_topics {
+            return;
+        }
+        self.imp().view_as_topics.set(view_as_topics);
+        self.notify_view_as_topics();
+    }
+
+    /// Whether this chat should currently be shown as a list of topics.
+    pub(crate) fn shows_topics(&self) -> bool {
+        self.is_forum() && self.view_as_topics()
     }
 
     pub(crate) fn is_blocked(&self) -> bool {
@@ -520,6 +583,54 @@ impl Chat {
         }
     }
 
+    /// Returns whether the current user has the administrator right to manage
+    /// forum topics in this chat.
+    pub(crate) fn can_manage_topics(&self) -> bool {
+        match self.chat_type() {
+            model::ChatType::Supergroup(supergroup) => match supergroup.status().0 {
+                tdlib::enums::ChatMemberStatus::Creator(_) => true,
+                tdlib::enums::ChatMemberStatus::Administrator(data) => {
+                    data.rights.can_manage_topics
+                }
+                _ => false,
+            },
+            _ => self.permissions().0.can_create_topics,
+        }
+    }
+
+    /// Returns whether the current user has the administrator right to delete
+    /// messages in this chat.
+    pub(crate) fn can_delete_messages(&self) -> bool {
+        match self.chat_type() {
+            model::ChatType::Supergroup(supergroup) => match supergroup.status().0 {
+                tdlib::enums::ChatMemberStatus::Creator(_) => true,
+                tdlib::enums::ChatMemberStatus::Administrator(data) => {
+                    data.rights.can_delete_messages
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Returns whether the current user is allowed to create forum topics in
+    /// this chat.
+    pub(crate) fn can_create_topics(&self) -> bool {
+        if self.permissions().0.can_create_topics {
+            return true;
+        }
+        match self.chat_type() {
+            model::ChatType::Supergroup(supergroup) => match supergroup.status().0 {
+                tdlib::enums::ChatMemberStatus::Creator(_) => true,
+                tdlib::enums::ChatMemberStatus::Administrator(data) => {
+                    data.rights.can_manage_topics
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Returns whether the current user is allowed to send messages in this chat.
     pub(crate) fn can_send_messages(&self) -> bool {
         use tdlib::enums::ChatMemberStatus::*;
@@ -585,13 +696,26 @@ impl Chat {
             .and_then(|message| message.upgrade())
     }
 
+    /// Returns the messages that are currently cached for this chat.
+    ///
+    /// The cache only holds weak references, so this contains only the
+    /// messages that are kept alive somewhere else.
+    pub(crate) fn cached_messages(&self) -> Vec<model::Message> {
+        self.imp()
+            .messages
+            .borrow()
+            .values()
+            .filter_map(|message| message.upgrade())
+            .collect()
+    }
+
     /// Inserts a TDLib message into the cache and returns the corresponding `Message`.
     ///
     /// The cache only holds weak references to its messages, so a `Message` stays alive
     /// only while somebody else keeps a strong reference to it (e.g. a `ChatHistoryModel`
     /// or the `last-message` property). If a message with the same id is still alive, it
     /// is returned instead of creating a new one.
-    fn insert_message(&self, td_message: tdlib::types::Message) -> model::Message {
+    pub(crate) fn insert_message(&self, td_message: tdlib::types::Message) -> model::Message {
         let message_id = td_message.id;
         let mut messages = self.imp().messages.borrow_mut();
 
@@ -741,6 +865,83 @@ impl Chat {
         Ok(messages)
     }
 
+    /// Returns the list of forum topics of this chat.
+    pub(crate) async fn get_forum_topics(
+        &self,
+        query: String,
+        offset_date: i32,
+        offset_message_id: MessageId,
+        offset_forum_topic_id: i32,
+        limit: i32,
+    ) -> Result<tdlib::types::ForumTopics, tdlib::types::Error> {
+        let client_id = self.session_().client_().id();
+        let result = tdlib::functions::get_forum_topics(
+            self.id(),
+            query,
+            offset_date,
+            offset_message_id,
+            offset_forum_topic_id,
+            limit,
+            client_id,
+        )
+        .await?;
+
+        let tdlib::enums::ForumTopics::ForumTopics(data) = result;
+        Ok(data)
+    }
+
+    /// Returns the full information about the specified forum topic.
+    pub(crate) async fn get_forum_topic(
+        &self,
+        forum_topic_id: i32,
+    ) -> Result<tdlib::types::ForumTopic, tdlib::types::Error> {
+        let client_id = self.session_().client_().id();
+        let result =
+            tdlib::functions::get_forum_topic(self.id(), forum_topic_id, client_id).await?;
+
+        let tdlib::enums::ForumTopic::ForumTopic(data) = result;
+        Ok(data)
+    }
+
+    /// Returns the messages of a forum topic, in reverse chronological order,
+    /// starting from the message with the id `from_id`, or from the last
+    /// message if `from_id` is 0.
+    pub(crate) async fn get_forum_topic_history(
+        &self,
+        forum_topic_id: i32,
+        from_id: MessageId,
+        offset: i32,
+        limit: i32,
+    ) -> Result<Vec<model::Message>, tdlib::types::Error> {
+        let client_id = self.session_().client_().id();
+        let result = tdlib::functions::get_forum_topic_history(
+            self.id(),
+            forum_topic_id,
+            from_id,
+            offset,
+            limit,
+            client_id,
+        )
+        .await;
+
+        let tdlib::enums::Messages::Messages(data) = result?;
+
+        let messages: Vec<model::Message> = data
+            .messages
+            .into_iter()
+            .flatten()
+            .map(|m| self.insert_message(m))
+            .collect();
+
+        log::debug!(
+            "getForumTopicHistory chat={} topic={forum_topic_id} from={from_id} offset={offset} limit={limit} -> {}",
+            self.id(),
+            messages.len(),
+        );
+
+        Ok(messages)
+    }
+
     /// Searches for the photo and video messages of this chat, in reverse
     /// chronological order, starting from the message with the id `from_id`
     /// (inclusive), or from the last message if `from_id` is 0.
@@ -782,6 +983,7 @@ impl Chat {
     async fn media_album_caption_message(
         &self,
         message: &model::Message,
+        topic: Option<&model::ForumTopic>,
     ) -> Option<model::Message> {
         if let Some(album) = message.media_album() {
             if let Some(target) = album.caption_message() {
@@ -794,7 +996,14 @@ impl Chat {
             return Some(message.clone());
         }
 
-        match self.get_chat_history(message.id(), -10, 20, false).await {
+        let result = if let Some(topic) = topic {
+            self.get_forum_topic_history(topic.id(), message.id(), -10, 20)
+                .await
+        } else {
+            self.get_chat_history(message.id(), -10, 20, false).await
+        };
+
+        match result {
             Ok(messages) => {
                 let mut members: Vec<model::Message> = messages
                     .into_iter()
@@ -818,7 +1027,10 @@ impl Chat {
 
     /// Returns the newest outgoing message of this chat that can still be
     /// edited by the current user, if any.
-    pub(crate) async fn latest_editable_message(&self) -> Option<model::Message> {
+    pub(crate) async fn latest_editable_message(
+        &self,
+        topic: Option<&model::ForumTopic>,
+    ) -> Option<model::Message> {
         const PAGE_SIZE: i32 = 20;
         const MAX_PAGES: usize = 5;
 
@@ -831,7 +1043,7 @@ impl Chat {
         for _ in 0..MAX_PAGES {
             let result = tdlib::functions::search_chat_messages(
                 self.id(),
-                None,
+                topic.map(model::ForumTopic::message_topic),
                 String::new(),
                 Some(sender_id.clone()),
                 from_message_id,
@@ -857,7 +1069,7 @@ impl Chat {
                 }
 
                 let target = if message.media_album_id() != 0 {
-                    self.media_album_caption_message(&message).await
+                    self.media_album_caption_message(&message, topic).await
                 } else {
                     Some(message)
                 };

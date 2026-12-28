@@ -66,6 +66,8 @@ mod imp {
         #[property(get, set, construct_only)]
         pub(super) id: OnceCell<i64>,
         #[property(get, set, construct_only)]
+        pub(super) topic_id: OnceCell<i32>,
+        #[property(get, set, construct_only)]
         pub(super) sender: OnceCell<MessageSender>,
         #[property(get, set, construct_only)]
         pub(super) is_outgoing: OnceCell<bool>,
@@ -132,9 +134,15 @@ glib::wrapper! {
 
 impl Message {
     pub(crate) fn new(chat: &model::Chat, td_message: tdlib::types::Message) -> Self {
+        let topic_id = match td_message.topic_id {
+            Some(tdlib::enums::MessageTopic::Forum(data)) => data.forum_topic_id,
+            _ => 0,
+        };
+
         let obj: Self = glib::Object::builder()
             .property("chat", chat)
             .property("id", td_message.id)
+            .property("topic-id", topic_id)
             .property(
                 "sender",
                 model::MessageSender::new(&chat.session_(), &td_message.sender_id),

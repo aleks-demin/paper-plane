@@ -28,6 +28,8 @@ pub(crate) use self::content::ChatHistoryRow;
 pub(crate) use self::content::ChatInfoWindow;
 pub(crate) use self::content::Content;
 pub(crate) use self::content::EventRow;
+pub(crate) use self::content::ForumTopicBar;
+pub(crate) use self::content::ForumTopicDialog;
 pub(crate) use self::content::MediaAlbum;
 pub(crate) use self::content::MediaPicture;
 pub(crate) use self::content::MediaThumbnail;
@@ -59,6 +61,8 @@ pub(crate) use self::content::ViewerItem;
 use self::playback_manager::PlaybackManager;
 pub(crate) use self::sidebar::AppearanceSettings as SidebarAppearanceSettings;
 pub(crate) use self::sidebar::Avatar as SidebarAvatar;
+pub(crate) use self::sidebar::ForumTopics;
+
 pub(crate) use self::sidebar::ChatFolderBar as SidebarChatFolderBar;
 pub(crate) use self::sidebar::ChatList as SidebarChatList;
 pub(crate) use self::sidebar::Contacts as SidebarContacts;

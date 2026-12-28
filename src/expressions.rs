@@ -1,8 +1,5 @@
 use gettextrs::gettext;
-use glib::prelude::*;
 use gtk::glib;
-use gtk::glib::closure;
-use gtk::prelude::GObjectPropertyExpressionExt;
 
 use crate::model;
 
@@ -59,68 +56,76 @@ pub(crate) fn is_deleted_expression(chat_expression: &gtk::Expression) -> gtk::E
     .upcast()
 }
 
-pub(crate) fn restriction_expression(chat: &model::Chat) -> gtk::Expression {
-    match chat.chat_type() {
-        model::ChatType::Supergroup(data) if !data.is_channel() => {
-            restriction_label_expression::<model::Supergroup, _>(&data)
-        }
-        model::ChatType::BasicGroup(data) => {
-            restriction_label_expression::<model::BasicGroup, _>(&data)
-        }
-        _ => gtk::ConstantExpression::new("").upcast(),
-    }
-}
+pub(crate) fn restriction_label(chat: &model::Chat, topic: Option<&model::ForumTopic>) -> String {
+    let chat_permissions = chat.permissions();
 
-fn restriction_label_expression<T: StaticType, V: ToValue>(value: &V) -> gtk::Expression {
-    let member_status_expression = gtk::PropertyExpression::new(
-        T::static_type(),
-        Some(gtk::ConstantExpression::new(value)),
-        "status",
-    );
-    let permissions_expression = model::Chat::this_expression("permissions");
-
-    gtk::ClosureExpression::new::<String>(
-        &[member_status_expression, permissions_expression],
-        closure!(|_: glib::Object, status: model::BoxedChatMemberStatus, chat_permissions: model::BoxedChatPermissions| {
-            if chat_permissions.0.can_send_basic_messages {
-                match status.0 {
-                    tdlib::enums::ChatMemberStatus::Restricted(status) if !status.permissions.can_send_basic_messages => {
-                        if status.restricted_until_date == 0 {
-                            gettext("The admins of this group have restricted you from writing here")
-                        } else {
-                            let date =
-                            glib::DateTime::from_unix_utc(status.restricted_until_date.into()).unwrap();
-
-                            gettext!(
-                                "The admins of this group have restricted you from writing here until {}",
-                                date.format(&if glib::DateTime::now_local()
-                                    .unwrap()
-                                    .difference(&date)
-                                    .as_days()
-                                    == 0
-                                {
-                                    gettext("%l:%M %p")
-                                } else {
-                                    // Translators: This is a date and time representation, without seconds.
-                                    // Here you may want to change to a 24-hours representation and change order, based on your locale.
-                                    // You can use this site to learn more: https://www.strfti.me/
-                                    gettext("%B %e, %Y %l:%M %p")
-                                })
-                                .unwrap()
-                                .to_string()
-                            )
-                        }
-                    }
-                    _ => String::new(),
-                }
-            } else if !matches!(status.0, tdlib::enums::ChatMemberStatus::Creator(_)
-                | tdlib::enums::ChatMemberStatus::Administrator(_))
+    if !chat_permissions.0.can_send_basic_messages {
+        return match chat.chat_type() {
+            model::ChatType::Supergroup(supergroup)
+                if !matches!(
+                    supergroup.status().0,
+                    tdlib::enums::ChatMemberStatus::Creator(_)
+                        | tdlib::enums::ChatMemberStatus::Administrator(_)
+                ) =>
             {
                 gettext("Writing messages isn't allowed in this group.")
-            } else {
-                String::new()
             }
-        }),
-    )
-    .upcast()
+            model::ChatType::BasicGroup(group)
+                if !matches!(
+                    group.status().0,
+                    tdlib::enums::ChatMemberStatus::Creator(_)
+                        | tdlib::enums::ChatMemberStatus::Administrator(_)
+                ) =>
+            {
+                gettext("Writing messages isn't allowed in this group.")
+            }
+            _ => String::new(),
+        };
+    }
+
+    let status = match chat.chat_type() {
+        model::ChatType::Supergroup(supergroup) => Some(supergroup.status()),
+        model::ChatType::BasicGroup(group) => Some(group.status()),
+        _ => None,
+    };
+
+    if let Some(status) = status {
+        if let tdlib::enums::ChatMemberStatus::Restricted(status) = status.0 {
+            if !status.permissions.can_send_basic_messages {
+                return if status.restricted_until_date == 0 {
+                    gettext("The admins of this group have restricted you from writing here")
+                } else {
+                    let date =
+                        glib::DateTime::from_unix_utc(status.restricted_until_date.into()).unwrap();
+
+                    gettext!(
+                        "The admins of this group have restricted you from writing here until {}",
+                        date.format(&if glib::DateTime::now_local()
+                            .unwrap()
+                            .difference(&date)
+                            .as_days()
+                            == 0
+                        {
+                            gettext("%l:%M %p")
+                        } else {
+                            // Translators: This is a date and time representation, without seconds.
+                            // Here you may want to change to a 24-hours representation and change order, based on your locale.
+                            // You can use this site to learn more: https://www.strfti.me/
+                            gettext("%B %e, %Y %l:%M %p")
+                        })
+                        .unwrap()
+                        .to_string()
+                    )
+                };
+            }
+        }
+    }
+
+    if let Some(topic) = topic {
+        if topic.is_closed() && !topic.can_send_messages() {
+            return gettext("This topic is closed.");
+        }
+    }
+
+    String::new()
 }

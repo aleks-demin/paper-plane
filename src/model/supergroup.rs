@@ -20,6 +20,8 @@ mod imp {
         #[property(get, set, construct_only)]
         pub(super) is_channel: OnceCell<bool>,
         #[property(get)]
+        pub(super) is_forum: Cell<bool>,
+        #[property(get)]
         pub(super) username: RefCell<String>,
         #[property(get)]
         pub(super) member_count: Cell<i32>,
@@ -67,6 +69,7 @@ impl From<tdlib::types::Supergroup> for Supergroup {
                 .map(|u| u.editable_username)
                 .unwrap_or_default(),
         );
+        imp.is_forum.set(td_supergroup.is_forum);
         imp.member_count.set(td_supergroup.member_count);
         imp.status
             .replace(model::BoxedChatMemberStatus(td_supergroup.status));
@@ -76,6 +79,14 @@ impl From<tdlib::types::Supergroup> for Supergroup {
 }
 
 impl Supergroup {
+    fn set_is_forum(&self, is_forum: bool) {
+        if self.is_forum() == is_forum {
+            return;
+        }
+        self.imp().is_forum.set(is_forum);
+        self.notify_is_forum();
+    }
+
     fn set_username(&self, username: String) {
         if self.username() == username {
             return;
@@ -101,6 +112,7 @@ impl Supergroup {
     }
 
     pub(crate) fn update(&self, td_supergroup: tdlib::types::Supergroup) {
+        self.set_is_forum(td_supergroup.is_forum);
         self.set_username(
             td_supergroup
                 .usernames

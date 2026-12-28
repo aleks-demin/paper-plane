@@ -19,6 +19,7 @@ template $Session : Adw.Bin {
           child: $PaplSidebar sidebar {
             compact: bind split_view.collapsed;
             selected-chat: bind content.chat bidirectional;
+            selected-topic: bind content.selected-topic bidirectional;
             session: bind template.model;
           };
         };

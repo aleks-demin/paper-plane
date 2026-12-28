@@ -17,9 +17,7 @@ template $PaplSidebarRow {
     pressed => $on_long_pressed() swapped;
   }
 
-  $PaplSidebarAvatar {
-    item: bind template.item as <$ChatListItem>.chat;
-  }
+  $PaplSidebarAvatar avatar {}
 
   Box {
     orientation: vertical;

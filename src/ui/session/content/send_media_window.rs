@@ -59,6 +59,7 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/send_media_window.ui")]
     pub(crate) struct SendMediaWindow {
         pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) topic: glib::WeakRef<model::ForumTopic>,
         pub(super) reply_to: OnceCell<i64>,
         pub(super) emoji_chooser: RefCell<Option<gtk::EmojiChooser>>,
         pub(super) items: RefCell<Vec<Rc<PendingItem>>>,
@@ -173,6 +174,7 @@ impl SendMediaWindow {
     pub(crate) fn new(
         parent: &gtk::Window,
         chat: &model::Chat,
+        topic: Option<&model::ForumTopic>,
         media_items: Vec<SendMediaItem>,
         reply_to: i64,
     ) -> Self {
@@ -233,6 +235,7 @@ impl SendMediaWindow {
 
         imp.caption_entry.set_chat(Some(chat.clone()));
         imp.chat.set(Some(chat));
+        imp.topic.set(topic);
         imp.reply_to.set(reply_to).unwrap();
 
         let title = obj.window_title();
@@ -753,6 +756,7 @@ impl SendMediaWindow {
 
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
+        let topic_id = imp.topic.upgrade().map(|topic| topic.message_topic());
 
         let mut result = Ok(());
         let mut contents = contents.into_iter();
@@ -767,7 +771,7 @@ impl SendMediaWindow {
             let batch_result = if chunk.len() == 1 {
                 tdlib::functions::send_message(
                     chat_id,
-                    None,
+                    topic_id.clone(),
                     reply_to.clone(),
                     None,
                     chunk.remove(0),
@@ -778,7 +782,7 @@ impl SendMediaWindow {
             } else {
                 tdlib::functions::send_message_album(
                     chat_id,
-                    None,
+                    topic_id.clone(),
                     reply_to.clone(),
                     None,
                     chunk,

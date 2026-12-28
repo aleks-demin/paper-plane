@@ -1,0 +1,127 @@
+using Gtk 4.0;
+using Adw 1;
+
+
+template $PaplForumTopicDialog : Adw.Dialog {
+  title: _("New Topic");
+  content-width: 420;
+  content-height: 600;
+
+  child: Adw.ToastOverlay toast_overlay {
+    child: Adw.NavigationView navigation_view {
+      Adw.NavigationPage editor_page {
+        tag: "editor";
+        title: _("New Topic");
+        can-pop: false;
+
+        child: Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            show-start-title-buttons: false;
+            show-end-title-buttons: false;
+
+            [start]
+            Button cancel_button {
+              label: _("Cancel");
+              clicked => $on_cancel_clicked() swapped;
+            }
+
+            [end]
+            Button save_button {
+              label: _("Save");
+              styles ["suggested-action"]
+              sensitive: false;
+              clicked => $on_save_clicked() swapped;
+            }
+          }
+
+          content: Adw.PreferencesPage {
+            Adw.PreferencesGroup {
+              Adw.EntryRow name_row {
+                title: _("Name");
+                max-length: 128;
+                show-apply-button: false;
+                notify::text => $on_name_changed() swapped;
+              }
+
+              Adw.ActionRow icon_row {
+                title: _("Icon");
+                activatable: true;
+                activated => $on_icon_row_activated() swapped;
+
+                [suffix]
+                Image {
+                  icon-name: "go-next-symbolic";
+                  styles ["dim-label"]
+                }
+              }
+            }
+          };
+        };
+      }
+
+      Adw.NavigationPage icon_page {
+        tag: "icon";
+        title: _("Choose Icon");
+
+        child: Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            show-start-title-buttons: false;
+            show-end-title-buttons: false;
+          }
+
+          content: ScrolledWindow {
+            hscrollbar-policy: never;
+            vexpand: true;
+
+            child: Adw.Clamp {
+              maximum-size: 400;
+              tightening-threshold: 400;
+
+              child: Box {
+                orientation: vertical;
+                spacing: 12;
+                margin-top: 18;
+                margin-bottom: 18;
+                margin-start: 18;
+                margin-end: 18;
+
+                Label color_title_label {
+                  label: _("Color");
+                  xalign: 0;
+                  styles ["heading"]
+                }
+
+                FlowBox color_flowbox {
+                  selection-mode: none;
+                  homogeneous: true;
+                  column-spacing: 12;
+                  row-spacing: 12;
+                  max-children-per-line: 6;
+                  halign: center;
+                }
+
+                Label {
+                  label: _("Emoji");
+                  xalign: 0;
+                  margin-top: 12;
+                  styles ["heading"]
+                }
+
+                FlowBox emoji_flowbox {
+                  selection-mode: none;
+                  homogeneous: true;
+                  column-spacing: 12;
+                  row-spacing: 12;
+                  max-children-per-line: 6;
+                  halign: center;
+                }
+              };
+            };
+          };
+        };
+      }
+    };
+  };
+}

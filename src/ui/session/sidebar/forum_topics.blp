@@ -1,0 +1,116 @@
+using Gtk 4.0;
+using Adw 1;
+
+
+template $PaplForumTopics : Adw.Bin {
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {
+      title-widget: Adw.WindowTitle window_title {
+        subtitle: _("Topics");
+      };
+
+      [end]
+      Box {
+        spacing: 6;
+
+        Button new_topic_button {
+          icon-name: "list-add-symbolic";
+          tooltip-text: _("New Topic");
+          action-name: "forum-topics.new-topic";
+          visible: false;
+        }
+
+        MenuButton {
+          icon-name: "view-more-symbolic";
+          menu-model: primary_menu;
+        }
+      }
+    }
+
+    content: Stack stack {
+      StackPage {
+        name: "loading";
+
+        child: Box {
+          halign: center;
+          valign: center;
+
+          Spinner {}
+        };
+      }
+
+      StackPage {
+        name: "error";
+
+        child: Adw.StatusPage {
+          icon-name: "dialog-warning-symbolic";
+          title: _("Failed to Load Topics");
+          description: _("The topics of this chat could not be loaded.");
+          styles ["compact"]
+
+          child: Button {
+            label: _("Retry");
+            halign: center;
+            action-name: "forum-topics.retry";
+          };
+        };
+      }
+
+      StackPage {
+        name: "empty";
+
+        child: Adw.StatusPage {
+          icon-name: "chat-symbolic";
+          title: _("No Topics Yet");
+          description: _("Create a topic to start a conversation.");
+          styles ["compact"]
+
+          child: Button empty_new_topic_button {
+            label: _("New Topic");
+            halign: center;
+            action-name: "forum-topics.new-topic";
+            visible: false;
+            styles ["suggested-action"]
+          };
+        };
+      }
+
+      StackPage {
+        name: "list";
+
+        child: ScrolledWindow scrolled_window {
+          vexpand: true;
+          hscrollbar-policy: never;
+
+          child: ListView list_view {
+            single-click-activate: true;
+            activate => $list_activate() swapped;
+
+            styles ["navigation-sidebar"]
+          };
+        };
+      }
+    };
+  };
+}
+
+menu primary_menu {
+  section {
+    item {
+      label: _("_View Info");
+      action: "forum-topics.view-info";
+    }
+
+    item {
+      label: _("_View as Messages");
+      action: "forum-topics.view-as-messages";
+    }
+
+    item {
+      label: _("_Leave Chat");
+      action: "forum-topics.leave-chat";
+      hidden-when: "action-disabled";
+    }
+  }
+}

@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::sync::OnceLock;
 
 use glib::clone;
 use glib::Properties;
@@ -48,6 +49,15 @@ mod imp {
     }
 
     impl ObjectImpl for ChatList {
+        fn signals() -> &'static [glib::subclass::Signal] {
+            static SIGNALS: OnceLock<Vec<glib::subclass::Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| {
+                vec![glib::subclass::Signal::builder("chat-activated")
+                    .param_types([model::Chat::static_type()])
+                    .build()]
+            })
+        }
+
         fn properties() -> &'static [glib::ParamSpec] {
             Self::derived_properties()
         }
@@ -129,6 +139,9 @@ mod imp {
             self.selection.set_selected_position(pos);
 
             obj.set_selected_chat(self.selection.selected_chat());
+            if let Some(chat) = obj.selected_chat() {
+                obj.emit_by_name::<()>("chat-activated", &[&chat]);
+            }
             obj.activate_action("navigation.push", Some(&"content".to_variant()))
                 .unwrap();
         }
@@ -138,4 +151,18 @@ mod imp {
 glib::wrapper! {
     pub(crate) struct ChatList(ObjectSubclass<imp::ChatList>)
         @extends gtk::Widget;
+}
+
+impl ChatList {
+    pub(crate) fn connect_chat_activated<F: Fn(&Self, model::Chat) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("chat-activated", true, move |values| {
+            let obj = values[0].get().unwrap();
+            let chat = values[1].get().unwrap();
+            f(obj, chat);
+            None
+        })
+    }
 }

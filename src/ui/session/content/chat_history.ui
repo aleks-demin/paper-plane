@@ -7,7 +7,59 @@
         <child type="top">
           <object class="AdwHeaderBar">
             <child type="title">
-              <object class="AdwWindowTitle" id="window_title"/>
+              <object class="GtkStack" id="title_stack">
+                <property name="hhomogeneous">False</property>
+                <child>
+                  <object class="GtkStackPage">
+                    <property name="name">chat</property>
+                    <property name="child">
+                      <object class="AdwWindowTitle" id="window_title"/>
+                    </property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkStackPage">
+                    <property name="name">topic</property>
+                    <property name="child">
+                      <object class="GtkBox">
+                        <property name="spacing">8</property>
+                        <property name="valign">center</property>
+                        <child>
+                          <object class="PaplAvatar" id="topic_icon">
+                            <property name="size">24</property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="valign">center</property>
+                            <property name="hexpand">True</property>
+                            <child>
+                              <object class="GtkLabel" id="topic_title_label">
+                                <property name="ellipsize">end</property>
+                                <property name="xalign">0</property>
+                                <style>
+                                  <class name="title"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel" id="topic_subtitle_label">
+                                <property name="ellipsize">end</property>
+                                <property name="xalign">0</property>
+                                <style>
+                                  <class name="caption"/>
+                                  <class name="dim-label"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+              </object>
             </child>
             <child type="end">
               <object class="GtkMenuButton">
@@ -18,9 +70,23 @@
           </object>
         </child>
         <property name="content">
-          <object class="GtkOverlay">
-            <child type="overlay">
-              <object class="GtkRevealer">
+          <object class="GtkBox">
+            <property name="orientation">vertical</property>
+            <property name="vexpand">True</property>
+            <child>
+              <object class="PaplForumTopicBar" id="topic_bar">
+                <property name="halign">center</property>
+                <property name="margin-top">8</property>
+                <property name="margin-bottom">8</property>
+                <property name="margin-start">12</property>
+                <property name="margin-end">12</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkOverlay">
+                <property name="vexpand">True</property>
+                <child type="overlay">
+                  <object class="GtkRevealer">
                 <property name="transition-type">slide-up</property>
                 <property name="reveal-child" bind-source="PaplChatHistory"
                   bind-property="sticky" bind-flags="sync-create|invert-boolean"/>
@@ -29,20 +95,11 @@
                 <child>
                   <object class="GtkOverlay">
                     <child type="overlay">
-                      <object class="GtkLabel">
+                      <object class="GtkLabel" id="unread_count_label">
                         <property name="halign">center</property>
                         <property name="valign">start</property>
                         <property name="ellipsize">middle</property>
-                        <binding name="label">
-                          <lookup name="unread-count" type="Chat">
-                            <lookup name="chat">PaplChatHistory</lookup>
-                          </lookup>
-                        </binding>
-                        <binding name="visible">
-                          <lookup name="unread-count" type="Chat">
-                            <lookup name="chat">PaplChatHistory</lookup>
-                          </lookup>
-                        </binding>
+                        <property name="visible">False</property>
                         <style>
                           <class name="unread-count"/>
                         </style>
@@ -111,6 +168,8 @@
                     </property>
                   </object>
             </child>
+              </object>
+            </child>
           </object>
         </property>
         <child type="bottom">
@@ -122,6 +181,9 @@
                 <binding name="chat">
                   <lookup name="chat">PaplChatHistory</lookup>
                 </binding>
+                <binding name="topic">
+                  <lookup name="topic">PaplChatHistory</lookup>
+                </binding>
               </object>
             </property>
           </object>
@@ -131,6 +193,43 @@
   </template>
   <menu id="chat-menu-model">
     <section>
+      <item>
+        <attribute name="label" translatable="yes">_Edit Topic</attribute>
+        <attribute name="action">chat-history.edit-topic</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Close Topic</attribute>
+        <attribute name="action">chat-history.close-topic</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Reopen Topic</attribute>
+        <attribute name="action">chat-history.reopen-topic</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Pin Topic</attribute>
+        <attribute name="action">chat-history.pin-topic</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Unpin Topic</attribute>
+        <attribute name="action">chat-history.unpin-topic</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Delete Topic</attribute>
+        <attribute name="action">chat-history.delete-topic</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">View as Topics</attribute>
+        <attribute name="action">chat-history.view-as-topics</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
       <item>
         <attribute name="label" translatable="yes">View Info</attribute>
         <attribute name="action">chat-history.view-info</attribute>

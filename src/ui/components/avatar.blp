@@ -3,5 +3,14 @@ using Adw 1;
 
 
 template $PaplAvatar : Adw.Bin {
-  Adw.Avatar avatar {}
+  child: Overlay {
+    child: Adw.Avatar avatar {};
+
+    [overlay]
+    Image custom_emoji_image {
+      halign: center;
+      valign: center;
+      visible: false;
+    }
+  };
 }

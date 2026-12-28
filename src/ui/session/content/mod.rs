@@ -3,6 +3,7 @@ mod chat_history;
 mod chat_history_row;
 mod chat_info_window;
 mod event_row;
+pub(crate) mod forum_topics;
 mod media_viewer;
 mod media_viewer_page;
 mod message_row;
@@ -11,10 +12,12 @@ mod send_media_window;
 
 use std::cell::Cell;
 use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
+use glib::clone;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::CompositeTemplate;
@@ -24,6 +27,8 @@ pub(crate) use self::chat_history::ChatHistory;
 pub(crate) use self::chat_history_row::ChatHistoryRow;
 pub(crate) use self::chat_info_window::ChatInfoWindow;
 pub(crate) use self::event_row::EventRow;
+pub(crate) use self::forum_topics::ForumTopicBar;
+pub(crate) use self::forum_topics::ForumTopicDialog;
 pub(crate) use self::media_viewer::MediaViewer;
 pub(crate) use self::media_viewer::ViewerEntry;
 pub(crate) use self::media_viewer::ViewerItem;
@@ -32,14 +37,14 @@ pub(crate) use self::message_row::MediaAlbum;
 pub(crate) use self::message_row::MediaPicture;
 pub(crate) use self::message_row::MediaThumbnail;
 pub(crate) use self::message_row::MediaTile;
+pub(crate) use self::message_row::MessageAnimation;
 pub(crate) use self::message_row::MessageBodyExt;
 pub(crate) use self::message_row::MessageBubble;
+pub(crate) use self::message_row::MessageCaption;
 pub(crate) use self::message_row::MessageDocument;
 pub(crate) use self::message_row::MessageDocumentStatusIndicator;
 pub(crate) use self::message_row::MessageIndicators;
-pub(crate) use self::message_row::MessageCaption;
 pub(crate) use self::message_row::MessageLocation;
-pub(crate) use self::message_row::MessageAnimation;
 pub(crate) use self::message_row::MessageMedia;
 pub(crate) use self::message_row::MessageReactions;
 pub(crate) use self::message_row::MessageReply;
@@ -66,6 +71,8 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/mod.ui")]
     pub(crate) struct Content {
         pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) selected_topic: RefCell<Option<model::ForumTopic>>,
+        pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         #[template_child]
         pub(super) stack: TemplateChild<gtk::Stack>,
         #[template_child]
@@ -106,9 +113,14 @@ mod imp {
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
-                vec![glib::ParamSpecObject::builder::<model::Chat>("chat")
-                    .explicit_notify()
-                    .build()]
+                vec![
+                    glib::ParamSpecObject::builder::<model::Chat>("chat")
+                        .explicit_notify()
+                        .build(),
+                    glib::ParamSpecObject::builder::<glib::Object>("selected-topic")
+                        .explicit_notify()
+                        .build(),
+                ]
             })
         }
 
@@ -120,6 +132,10 @@ mod imp {
                     let chat = value.get().unwrap();
                     obj.set_chat(chat);
                 }
+                "selected-topic" => {
+                    let topic: Option<model::ForumTopic> = value.get().unwrap();
+                    obj.set_selected_topic(topic.as_ref());
+                }
                 _ => unimplemented!(),
             }
         }
@@ -129,6 +145,7 @@ mod imp {
 
             match pspec.name() {
                 "chat" => obj.chat().to_value(),
+                "selected-topic" => obj.selected_topic().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -145,6 +162,39 @@ mod imp {
                     profile.save_form();
                 }
             });
+
+            let obj = self.obj();
+
+            obj.imp().chat_history.connect_topic_deleted(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.set_selected_topic(None);
+                }
+            ));
+
+            obj.imp().chat_history.connect_topic_selected(clone!(
+                #[weak]
+                obj,
+                move |_, topic| {
+                    obj.set_selected_topic(topic.as_ref());
+                }
+            ));
+
+            let chat_signal_group = glib::SignalGroup::new::<model::Chat>();
+            for property in ["view-as-topics", "is-forum"] {
+                chat_signal_group.connect_notify_local(
+                    Some(property),
+                    clone!(
+                        #[weak]
+                        obj,
+                        move |_, _| {
+                            obj.handle_view_mode_changed();
+                        }
+                    ),
+                );
+            }
+            self.chat_signal_group.set(chat_signal_group).unwrap();
         }
     }
 
@@ -169,6 +219,11 @@ impl Content {
     }
 
     pub(crate) fn handle_paste_action(&self) {
+        let showing_topic_list = self.chat().is_some_and(|chat| chat.shows_topics())
+            && self.imp().selected_topic.borrow().is_none();
+        if showing_topic_list {
+            return;
+        }
         self.imp().chat_history.handle_paste_action();
     }
 
@@ -246,23 +301,68 @@ impl Content {
         let imp = self.imp();
         let settings = imp.data_storage_settings.get_or_init(|| {
             let settings = DataStorageSettings::new(session);
-            imp.settings_stack.add_named(&settings, Some("data-storage"));
+            imp.settings_stack
+                .add_named(&settings, Some("data-storage"));
             settings
         });
 
         imp.settings_stack.set_visible_child(settings);
-        imp.settings_title_label.set_label(&gettext("Data and Storage"));
+        imp.settings_title_label
+            .set_label(&gettext("Data and Storage"));
         imp.stack.set_visible_child(&*imp.settings_view);
         settings.refresh_cache_size();
     }
 
     pub(crate) fn hide_settings_page(&self) {
         self.hide_profile_save_button();
+        self.route_chat_view();
+    }
+
+    pub(crate) fn selected_topic(&self) -> Option<model::ForumTopic> {
+        self.imp().selected_topic.borrow().clone()
+    }
+
+    pub(crate) fn set_selected_topic(&self, topic: Option<&model::ForumTopic>) {
         let imp = self.imp();
+        if imp.selected_topic.borrow().as_ref() == topic {
+            return;
+        }
+
+        imp.selected_topic.replace(topic.cloned());
         if self.chat().is_some() {
-            imp.stack.set_visible_child(&*imp.chat_history);
-        } else {
+            imp.chat_history.set_topic(topic);
+        }
+        self.route_chat_view();
+        self.notify("selected-topic");
+    }
+
+    fn handle_view_mode_changed(&self) {
+        if self.chat().is_none() {
+            return;
+        }
+
+        let showing_topics = self.chat().is_some_and(|chat| chat.shows_topics());
+        if !showing_topics && self.selected_topic().is_some() {
+            self.set_selected_topic(None);
+        }
+        self.imp().chat_history.refresh_for_view_mode();
+        self.route_chat_view();
+    }
+
+    fn route_chat_view(&self) {
+        let imp = self.imp();
+        let Some(chat) = self.chat() else {
             imp.stack.set_visible_child(&*imp.unselected_chat_view);
+            return;
+        };
+
+        if imp.selected_topic.borrow().is_some() {
+            imp.stack.set_visible_child(&*imp.chat_history);
+        } else if chat.shows_topics() {
+            imp.stack.set_visible_child(&*imp.unselected_chat_view);
+        } else {
+            imp.chat_history.set_topic(None);
+            imp.stack.set_visible_child(&*imp.chat_history);
         }
     }
 
@@ -272,14 +372,19 @@ impl Content {
         }
 
         let imp = self.imp();
-        if chat.is_some() {
-            imp.stack.set_visible_child(&imp.chat_history.get());
-        } else {
-            imp.stack.set_visible_child(&imp.unselected_chat_view.get());
+        let keep_topic = match (chat, imp.selected_topic.borrow().as_ref()) {
+            (Some(chat), Some(topic)) => chat.id() == topic.chat_().id(),
+            _ => false,
+        };
+        if !keep_topic && imp.selected_topic.borrow().is_some() {
+            imp.selected_topic.replace(None);
+            imp.chat_history.set_topic(None);
+            self.notify("selected-topic");
         }
-
         imp.chat.set(chat);
+        imp.chat_signal_group.get().unwrap().set_target(chat);
 
         self.notify("chat");
+        self.route_chat_view();
     }
 }

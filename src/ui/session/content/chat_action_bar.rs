@@ -60,6 +60,7 @@ impl ChatActionBarState {
 /// action bar state is mutated by a chat/state switch.
 struct DraftSnapshot {
     chat: model::Chat,
+    topic: Option<model::ForumTopic>,
     reply_to_message_id: i64,
     formatted_text: Option<tdlib::types::FormattedText>,
     had_draft: bool,
@@ -72,12 +73,14 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_action_bar.ui")]
     pub(crate) struct ChatActionBar {
         pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) topic: glib::WeakRef<model::ForumTopic>,
         pub(super) chat_action_in_cooldown: Cell<bool>,
         pub(super) state: Cell<ChatActionBarState>,
         pub(super) emoji_chooser: RefCell<Option<gtk::EmojiChooser>>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) basic_group_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) supergroup_signal_group: OnceCell<glib::SignalGroup>,
+        pub(super) topic_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) bindings: RefCell<Vec<gtk::ExpressionWatch>>,
         #[template_child]
         pub(super) top_bar_revealer: TemplateChild<gtk::Revealer>,
@@ -205,15 +208,21 @@ mod imp {
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
-                vec![glib::ParamSpecObject::builder::<model::Chat>("chat")
-                    .explicit_notify()
-                    .build()]
+                vec![
+                    glib::ParamSpecObject::builder::<model::Chat>("chat")
+                        .explicit_notify()
+                        .build(),
+                    glib::ParamSpecObject::builder::<model::ForumTopic>("topic")
+                        .explicit_notify()
+                        .build(),
+                ]
             })
         }
 
         fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
             match pspec.name() {
                 "chat" => self.obj().set_chat(value.get().unwrap()),
+                "topic" => self.obj().set_topic(value.get().unwrap()),
                 _ => unimplemented!(),
             }
         }
@@ -221,6 +230,7 @@ mod imp {
         fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
             match pspec.name() {
                 "chat" => self.obj().chat().to_value(),
+                "topic" => self.obj().topic().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -361,6 +371,16 @@ impl ChatActionBar {
                 }
             ),
         );
+        chat_signal_group.connect_notify_local(
+            Some("permissions"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_stack_page();
+                }
+            ),
+        );
         imp.chat_signal_group.set(chat_signal_group).unwrap();
 
         let basic_group_signal_group = glib::SignalGroup::new::<model::BasicGroup>();
@@ -392,6 +412,21 @@ impl ChatActionBar {
         imp.supergroup_signal_group
             .set(supergroup_signal_group)
             .unwrap();
+
+        let topic_signal_group = glib::SignalGroup::new::<model::ForumTopic>();
+        for property in ["is-closed", "is-created-by-me", "notification-settings"] {
+            topic_signal_group.connect_notify_local(
+                Some(property),
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_, _| {
+                        obj.update_stack_page();
+                    }
+                ),
+            );
+        }
+        imp.topic_signal_group.set(topic_signal_group).unwrap();
     }
 
     fn cancel_action(&self) {
@@ -652,9 +687,7 @@ impl ChatActionBar {
                     .await
                     .ok()
                     .and_then(|info| info.content_type())
-                    .unwrap_or_else(|| {
-                        gio::content_type_guess(Some(&display_name), &[]).0
-                    });
+                    .unwrap_or_else(|| gio::content_type_guess(Some(&display_name), &[]).0);
 
                 if PHOTO_MIME_TYPES.contains(&content_type.as_str()) {
                     ui::SendMediaKind::Photo
@@ -677,8 +710,14 @@ impl ChatActionBar {
             return;
         }
 
-        ui::SendMediaWindow::new(&parent, &chat, items, self.imp().state.get().replying())
-            .present();
+        ui::SendMediaWindow::new(
+            &parent,
+            &chat,
+            self.topic().as_ref(),
+            items,
+            self.imp().state.get().replying(),
+        )
+        .present();
     }
 
     /// Copies the selected file into the application temporary directory.
@@ -696,16 +735,12 @@ impl ChatActionBar {
             return None;
         };
 
-
-
         let id = UPLOAD_COUNTER.fetch_add(1, Ordering::Relaxed);
         let timestamp = glib::DateTime::now_local()
             .ok()
             .map(|date_time| date_time.to_unix())
             .unwrap_or(0);
-        let destination_dir = temp_dir
-            .join("uploads")
-            .join(format!("{timestamp}-{id}"));
+        let destination_dir = temp_dir.join("uploads").join(format!("{timestamp}-{id}"));
         if let Err(err) = std::fs::create_dir_all(&destination_dir) {
             log::warn!("Failed to create an upload directory: {err:?}");
             utils::show_toast(self, gettext("Couldn't access the temporary directory"));
@@ -733,10 +768,7 @@ impl ChatActionBar {
             );
             utils::show_toast(
                 self,
-                gettext_f(
-                    "Couldn't read {file_name}",
-                    &[("file_name", display_name)],
-                ),
+                gettext_f("Couldn't read {file_name}", &[("file_name", display_name)]),
             );
             return None;
         }
@@ -752,9 +784,11 @@ impl ChatActionBar {
         let Some(chat) = self.chat() else {
             return;
         };
-        if !chat.can_send_messages() {
+        let topic = self.topic();
+        if !chat.can_send_messages() || !topic.as_ref().is_none_or(|t| t.can_send_messages()) {
             return;
         }
+        let topic_weak = topic.as_ref().map(|topic| topic.downgrade());
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -762,13 +796,15 @@ impl ChatActionBar {
             #[weak]
             chat,
             async move {
-                let Some(message) = chat.latest_editable_message().await else {
+                let topic = topic_weak.as_ref().and_then(|weak| weak.upgrade());
+                let Some(message) = chat.latest_editable_message(topic.as_ref()).await else {
                     return;
                 };
 
-                // Ignore the result if the chat, state or message entry changed
-                // while the message was being looked up.
+                // Ignore the result if the chat, topic, state or message entry
+                // changed while the message was being looked up.
                 if obj.chat().as_ref() != Some(&chat)
+                    || obj.topic().as_ref() != topic.as_ref()
                     || obj.imp().state.get() != ChatActionBarState::Composing
                     || obj.imp().message_entry.formatted_text().is_some()
                 {
@@ -847,8 +883,9 @@ impl ChatActionBar {
                 };
 
                 // Send the message
+                let topic_id = self.topic().map(|topic| topic.message_topic());
                 let result = tdlib::functions::send_message(
-                    chat_id, None, reply_to, None, message, client_id,
+                    chat_id, topic_id, reply_to, None, message, client_id,
                 )
                 .await;
                 if let Err(e) = result {
@@ -902,7 +939,12 @@ impl ChatActionBar {
     }
 
     fn draft_snapshot(&self, chat: &model::Chat) -> Option<DraftSnapshot> {
-        if !chat.can_send_messages() {
+        let topic = self.topic();
+        let can_send = topic.as_ref().map_or_else(
+            || chat.can_send_messages(),
+            |topic| topic.can_send_messages(),
+        );
+        if !can_send {
             return None;
         }
 
@@ -916,12 +958,17 @@ impl ChatActionBar {
         } else {
             0
         };
+        let had_draft = match &topic {
+            Some(topic) => topic.draft_message().is_some(),
+            None => chat.draft_message().is_some(),
+        };
 
         Some(DraftSnapshot {
             chat: chat.clone(),
+            topic,
             reply_to_message_id,
             formatted_text,
-            had_draft: chat.draft_message().is_some(),
+            had_draft,
         })
     }
 
@@ -935,6 +982,7 @@ impl ChatActionBar {
         utils::spawn(async move {
             let DraftSnapshot {
                 chat,
+                topic,
                 reply_to_message_id,
                 formatted_text,
                 had_draft,
@@ -987,9 +1035,14 @@ impl ChatActionBar {
             }
 
             // Save draft message
-            let result =
-                tdlib::functions::set_chat_draft_message(chat.id(), None, draft_message, client_id)
-                    .await;
+            let topic_id = topic.map(|topic| topic.message_topic());
+            let result = tdlib::functions::set_chat_draft_message(
+                chat.id(),
+                topic_id,
+                draft_message,
+                client_id,
+            )
+            .await;
             if let Err(e) = result {
                 log::warn!("Error setting a draft message: {:?}", e);
             }
@@ -1033,8 +1086,13 @@ impl ChatActionBar {
             imp.chat_action_in_cooldown.set(true);
 
             // Send typing action
-            let result =
-                tdlib::functions::send_chat_action(chat_id, None, Some(action), client_id).await;
+            let result = tdlib::functions::send_chat_action(
+                chat_id,
+                self.topic().map(|topic| topic.message_topic()),
+                Some(action),
+                client_id,
+            )
+            .await;
             if result.is_ok() {
                 glib::timeout_add_seconds_local_once(
                     5,
@@ -1092,6 +1150,7 @@ impl ChatActionBar {
             ui::SendMediaWindow::new(
                 &parent,
                 &chat,
+                self.topic().as_ref(),
                 vec![item],
                 self.imp().state.get().replying(),
             )
@@ -1105,15 +1164,19 @@ impl ChatActionBar {
         self.imp().chat.upgrade()
     }
 
+    pub(crate) fn topic(&self) -> Option<model::ForumTopic> {
+        self.imp().topic.upgrade()
+    }
+
     fn set_chat(&self, chat: Option<&model::Chat>) {
         let old_chat = self.chat();
         if old_chat.as_ref() == chat {
             return;
         }
 
-        // Save the draft of the chat we are leaving, while the message entry
-        // still holds its content and before it is replaced with the draft of
-        // the new chat below.
+        // Save the draft of the chat (or topic) we are leaving, while the
+        // message entry still holds its content and before it is replaced
+        // with the draft of the new chat below.
         if let Some(old_chat) = old_chat {
             self.spawn_save_draft(&old_chat);
         }
@@ -1124,6 +1187,9 @@ impl ChatActionBar {
             binding.unwatch();
         }
 
+        imp.chat.set(chat);
+        imp.topic.set(None);
+
         if let Some(chat) = chat {
             if let Some(draft_message) = chat.draft_message() {
                 self.load_draft_message(draft_message);
@@ -1132,23 +1198,49 @@ impl ChatActionBar {
             }
 
             imp.chat_action_in_cooldown.set(false);
-
-            // Handle restriction_label caption
-            let restriction_label_binding = expressions::restriction_expression(chat).bind(
-                &*imp.restriction_label,
-                "label",
-                Some(chat),
-            );
-
-            bindings.push(restriction_label_binding);
         }
-
-        imp.chat.set(chat);
 
         self.update_stack_page();
         self.update_signal_groups();
 
         self.notify("chat");
+    }
+
+    fn set_topic(&self, topic: Option<&model::ForumTopic>) {
+        let old_topic = self.topic();
+        if old_topic.as_ref() == topic {
+            return;
+        }
+
+        // Save the draft of the topic we are leaving before replacing the
+        // message entry with the draft of the new topic.
+        if let (Some(chat), Some(_)) = (self.chat(), old_topic.as_ref()) {
+            self.spawn_save_draft(&chat);
+        }
+
+        let imp = self.imp();
+        imp.topic.set(topic);
+
+        if let Some(topic) = topic {
+            if let Some(draft_message) = topic.draft_message() {
+                self.load_draft_message(draft_message);
+            } else {
+                self.reset();
+            }
+        } else if let Some(chat) = self.chat() {
+            if let Some(draft_message) = chat.draft_message() {
+                self.load_draft_message(draft_message);
+            } else {
+                self.reset();
+            }
+        } else {
+            self.reset();
+        }
+
+        self.update_stack_page();
+        self.update_signal_groups();
+
+        self.notify("topic");
     }
 
     pub(crate) fn reply_to_message_id(&self, id: MessageId) {
@@ -1183,6 +1275,17 @@ impl ChatActionBar {
     fn update_stack_page(&self) {
         if let Some(chat) = self.chat() {
             let imp = self.imp();
+            let topic = self.topic();
+
+            imp.restriction_label
+                .set_label(&expressions::restriction_label(&chat, topic.as_ref()));
+
+            if let Some(topic) = &topic {
+                if !topic.can_send_messages() {
+                    imp.action_bar_stack.set_visible_child_name("restricted");
+                    return;
+                }
+            }
 
             match chat.chat_type() {
                 model::ChatType::Private(user) => {
@@ -1277,6 +1380,12 @@ impl ChatActionBar {
             .get()
             .unwrap()
             .set_target(supergroup.as_ref());
+
+        let topic = self.topic();
+        imp.topic_signal_group
+            .get()
+            .unwrap()
+            .set_target(topic.as_ref());
     }
 }
 

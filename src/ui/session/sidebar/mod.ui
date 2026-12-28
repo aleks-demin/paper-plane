@@ -296,6 +296,21 @@
 
         <child>
           <object class="AdwNavigationPage">
+            <property name="tag">forum-topics</property>
+            <property name="title" translatable="yes">Topics</property>
+
+            <child>
+              <object class="PaplForumTopics" id="forum_topics">
+                <property name="chat" bind-source="PaplSidebar" bind-property="selected-chat" bind-flags="sync-create"/>
+                <property name="selected-topic" bind-source="PaplSidebar" bind-property="selected-topic" bind-flags="sync-create|bidirectional"/>
+              </object>
+            </child>
+
+          </object>
+        </child>
+
+        <child>
+          <object class="AdwNavigationPage">
             <property name="tag">archived-chats</property>
             <property name="title" translatable="yes">Archived Chats</property>
 

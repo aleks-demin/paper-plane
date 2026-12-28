@@ -1,0 +1,33 @@
+using Gtk 4.0;
+using Adw 1;
+
+
+template $PaplForumTopicBar : Adw.Bin {
+  child: Box {
+    ScrolledWindow scrolled_window {
+      hscrollbar-policy: external;
+      vscrollbar-policy: never;
+      propagate-natural-width: true;
+      propagate-natural-height: true;
+      margin-start: 6;
+      margin-end: 6;
+
+      EventControllerScroll {
+        flags: vertical;
+        scroll => $on_scroll_vertical() swapped;
+      }
+
+      Adw.ToggleGroup toggle_group {
+        styles ["round", "topic-bar"]
+        active-name: "all";
+        can-shrink: false;
+        homogeneous: false;
+
+        Adw.Toggle {
+          name: "all";
+          label: _("All Messages");
+        }
+      }
+    }
+  };
+}

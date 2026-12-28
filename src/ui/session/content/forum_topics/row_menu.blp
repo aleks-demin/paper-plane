@@ -1,0 +1,46 @@
+using Gtk 4.0;
+
+menu model {
+  section {
+    item {
+      label: _("_Edit Topic");
+      action: "forum-topic-row.edit";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Close Topic");
+      action: "forum-topic-row.close-topic";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Reopen Topic");
+      action: "forum-topic-row.reopen-topic";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Pin Topic");
+      action: "forum-topic-row.pin-topic";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Unpin Topic");
+      action: "forum-topic-row.unpin-topic";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Delete Topic");
+      action: "forum-topic-row.delete-topic";
+      hidden-when: "action-disabled";
+    }
+  }
+}
+
+PopoverMenu menu {
+  menu-model: model;
+  has-arrow: false;
+}

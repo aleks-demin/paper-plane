@@ -18,7 +18,7 @@ mod imp {
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/avatar.ui")]
     pub(crate) struct Avatar {
-        /// A `Chat` or `User`
+        /// A `Chat`, `User` or `ForumTopic`
         pub(super) item: RefCell<Option<glib::Object>>,
         pub(super) binding: RefCell<Option<gtk::ExpressionWatch>>,
         pub(super) is_online: Cell<bool>,
@@ -164,7 +164,10 @@ impl Avatar {
         }
 
         if let Some(ref item) = item {
-            if let Some(chat) = item.downcast_ref::<model::Chat>() {
+            if item.is::<model::ForumTopic>() {
+                self.set_is_online(false);
+                imp.avatar.set_item(Some(item.clone()));
+            } else if let Some(chat) = item.downcast_ref::<model::Chat>() {
                 if chat.is_own_chat() {
                     imp.avatar.set_item(Some(item.clone()));
                 } else {

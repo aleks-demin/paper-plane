@@ -121,7 +121,6 @@ impl ChatHistoryRow {
             return;
         }
 
-
         if item.is_none() {
             if let Some(child) = self
                 .child()
@@ -153,7 +152,13 @@ impl ChatHistoryRow {
                             | MessagePinMessage(_)
                             | MessageScreenshotTaken
                             | MessageGameScore(_)
-                            | MessageContactRegistered => {
+                            | MessageContactRegistered
+                            | MessageForumTopicCreated(_)
+                            | MessageForumTopicEdited(_)
+                            | MessageForumTopicIsClosedToggled(_)
+                            | MessageForumTopicIsHiddenToggled(_)
+                            | MessageChatUpgradeFrom(_)
+                            | MessageChatUpgradeTo(_) => {
                                 self.get_or_create_event_row()
                                     .set_label(&strings::message_content(message));
                             }

@@ -524,7 +524,14 @@ impl ClientStateSession {
             }
             ChatTitle(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatPhoto(ref data) => self.chat(data.chat_id).handle_update(update),
+            ChatViewAsTopics(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatPermissions(ref data) => self.chat(data.chat_id).handle_update(update),
+            ForumTopic(ref data) => self.chat(data.chat_id).handle_update(update),
+            ForumTopicInfo(ref data) => {
+                if let Some(chat) = self.try_chat(data.info.chat_id) {
+                    chat.handle_update(update);
+                }
+            }
             ChatLastMessage(ref data) => {
                 let chat = self.chat(data.chat_id);
                 for position in &data.positions {
@@ -600,11 +607,25 @@ impl ClientStateSession {
                 }
             }
             Supergroup(data) => {
-                let mut supergroups = self.imp().supergroups.borrow_mut();
-                match supergroups.entry(data.supergroup.id) {
-                    Entry::Occupied(entry) => entry.get().update(data.supergroup),
-                    Entry::Vacant(entry) => {
-                        entry.insert(model::Supergroup::from(data.supergroup));
+                let supergroup_id = data.supergroup.id;
+                let is_forum = data.supergroup.is_forum;
+                {
+                    let mut supergroups = self.imp().supergroups.borrow_mut();
+                    match supergroups.entry(supergroup_id) {
+                        Entry::Occupied(entry) => entry.get().update(data.supergroup),
+                        Entry::Vacant(entry) => {
+                            entry.insert(model::Supergroup::from(data.supergroup));
+                        }
+                    }
+                }
+                let chats: Vec<model::Chat> = self.imp().chats.borrow().values().cloned().collect();
+                for chat in chats {
+                    if chat
+                        .chat_type()
+                        .supergroup()
+                        .is_some_and(|supergroup| supergroup.id() == supergroup_id)
+                    {
+                        chat.set_is_forum(is_forum);
                     }
                 }
             }

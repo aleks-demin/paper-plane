@@ -521,6 +521,51 @@ pub(crate) fn message_content_preview(message: &model::Message) -> PreviewText {
         .into(),
         MessageGameScore(data) => message_game_score(&data, &chat, &sender).into(),
         MessageContactRegistered => message_contact_registered(&sender).into(),
+        MessageForumTopicCreated(data) => {
+            let sender = message_sender(&sender, true);
+            if data.name.is_empty() {
+                gettext_f("{sender} created a topic", &[("sender", &sender)]).into()
+            } else {
+                gettext_f(
+                    "{sender} created the topic \"{name}\"",
+                    &[("sender", &sender), ("name", &data.name)],
+                )
+                .into()
+            }
+        }
+        MessageForumTopicEdited(data) => {
+            let sender = message_sender(&sender, true);
+            if !data.name.is_empty() {
+                gettext_f(
+                    "{sender} renamed the topic to \"{name}\"",
+                    &[("sender", &sender), ("name", &data.name)],
+                )
+                .into()
+            } else if data.edit_icon_custom_emoji_id {
+                gettext_f("{sender} changed the topic icon", &[("sender", &sender)]).into()
+            } else {
+                gettext_f("{sender} edited the topic", &[("sender", &sender)]).into()
+            }
+        }
+        MessageForumTopicIsClosedToggled(data) => {
+            let sender = message_sender(&sender, true);
+            if data.is_closed {
+                gettext_f("{sender} closed the topic", &[("sender", &sender)]).into()
+            } else {
+                gettext_f("{sender} reopened the topic", &[("sender", &sender)]).into()
+            }
+        }
+        MessageForumTopicIsHiddenToggled(data) => {
+            let sender = message_sender(&sender, true);
+            if data.is_hidden {
+                gettext_f("{sender} hid the General topic", &[("sender", &sender)]).into()
+            } else {
+                gettext_f("{sender} unhid the General topic", &[("sender", &sender)]).into()
+            }
+        }
+        MessageChatUpgradeFrom(_) | MessageChatUpgradeTo(_) => {
+            gettext("The group was upgraded to a supergroup").into()
+        }
         MessageVenue(data) => {
             gettext_f("Location, {venue}", &[("venue", &data.venue.title)]).into()
         }

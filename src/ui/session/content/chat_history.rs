@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -52,7 +53,11 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_history.ui")]
     pub(crate) struct ChatHistory {
         pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) topic: glib::WeakRef<model::ForumTopic>,
         pub(super) model: RefCell<Option<model::ChatHistoryModel>>,
+        pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
+        pub(super) supergroup_signal_group: OnceCell<glib::SignalGroup>,
+        pub(super) topic_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) message_menu: OnceCell<gtk::PopoverMenu>,
         pub(super) sponsored_list: RefCell<Option<gio::ListStore>>,
         pub(super) jump_stack: RefCell<Vec<super::HistoryPosition>>,
@@ -81,13 +86,25 @@ mod imp {
             )>,
         >,
         #[template_child]
+        pub(super) title_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
         pub(super) window_title: TemplateChild<adw::WindowTitle>,
+        #[template_child]
+        pub(super) topic_icon: TemplateChild<ui::Avatar>,
+        #[template_child]
+        pub(super) topic_title_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) topic_subtitle_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) unread_count_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) scrolled_window: TemplateChild<gtk::ScrolledWindow>,
         #[template_child]
         pub(super) list_view: TemplateChild<gtk::ListView>,
         #[template_child]
         pub(super) chat_action_bar: TemplateChild<ui::ChatActionBar>,
+        #[template_child]
+        pub(super) topic_bar: TemplateChild<ui::ForumTopicBar>,
     }
 
     #[glib::object_subclass]
@@ -136,6 +153,55 @@ mod imp {
                     widget.show_leave_chat_dialog().await;
                 },
             );
+            klass.install_action("chat-history.edit-topic", None, |widget, _, _| {
+                if let Some(topic) = widget.topic() {
+                    super::super::forum_topics::show_edit_dialog(
+                        widget.parent_window().as_ref(),
+                        &topic,
+                    );
+                }
+            });
+            klass.install_action("chat-history.close-topic", None, |widget, _, _| {
+                if let Some(topic) = widget.topic() {
+                    super::super::forum_topics::toggle_closed(&topic, true);
+                }
+            });
+            klass.install_action("chat-history.reopen-topic", None, |widget, _, _| {
+                if let Some(topic) = widget.topic() {
+                    super::super::forum_topics::toggle_closed(&topic, false);
+                }
+            });
+            klass.install_action("chat-history.pin-topic", None, |widget, _, _| {
+                if let Some(topic) = widget.topic() {
+                    super::super::forum_topics::toggle_pinned(&topic, true);
+                }
+            });
+            klass.install_action("chat-history.unpin-topic", None, |widget, _, _| {
+                if let Some(topic) = widget.topic() {
+                    super::super::forum_topics::toggle_pinned(&topic, false);
+                }
+            });
+            klass.install_action_async(
+                "chat-history.delete-topic",
+                None,
+                |widget, _, _| async move {
+                    widget.delete_topic().await;
+                },
+            );
+            klass.install_action("chat-history.view-as-topics", None, |widget, _, _| {
+                if let Some(chat) = widget.chat() {
+                    let chat_id = chat.id();
+                    let client_id = chat.session_().client_().id();
+                    crate::utils::spawn(async move {
+                        if let Err(err) =
+                            tdlib::functions::toggle_chat_view_as_topics(chat_id, true, client_id)
+                                .await
+                        {
+                            log::warn!("Failed to switch to view as topics: {err:?}");
+                        }
+                    });
+                }
+            });
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -144,11 +210,26 @@ mod imp {
     }
 
     impl ObjectImpl for ChatHistory {
+        fn signals() -> &'static [glib::subclass::Signal] {
+            static SIGNALS: OnceLock<Vec<glib::subclass::Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| {
+                vec![
+                    glib::subclass::Signal::builder("topic-deleted").build(),
+                    glib::subclass::Signal::builder("topic-selected")
+                        .param_types([model::ForumTopic::static_type()])
+                        .build(),
+                ]
+            })
+        }
+
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
                 vec![
                     glib::ParamSpecObject::builder::<model::Chat>("chat")
+                        .explicit_notify()
+                        .build(),
+                    glib::ParamSpecObject::builder::<model::ForumTopic>("topic")
                         .explicit_notify()
                         .build(),
                     glib::ParamSpecBoolean::builder("sticky")
@@ -166,6 +247,10 @@ mod imp {
                     let chat = value.get().unwrap();
                     obj.set_chat(chat);
                 }
+                "topic" => {
+                    let topic = value.get().unwrap();
+                    obj.set_topic(topic);
+                }
                 "sticky" => obj.set_sticky(value.get().unwrap()),
                 _ => unimplemented!(),
             }
@@ -176,6 +261,7 @@ mod imp {
 
             match pspec.name() {
                 "chat" => obj.chat().to_value(),
+                "topic" => obj.topic().to_value(),
                 "sticky" => obj.sticky().to_value(),
                 _ => unimplemented!(),
             }
@@ -187,6 +273,22 @@ mod imp {
             let obj = self.obj();
 
             obj.setup_expressions();
+            obj.setup_signal_groups();
+
+            self.topic_bar.connect_notify_local(
+                Some("selected-topic"),
+                clone!(
+                    #[weak]
+                    obj,
+                    move |topic_bar, _| {
+                        let selected = topic_bar.selected_topic();
+                        if obj.topic() == selected {
+                            return;
+                        }
+                        obj.emit_by_name::<()>("topic-selected", &[&selected]);
+                    }
+                ),
+            );
 
             let adj = self.list_view.vadjustment().unwrap();
             adj.connect_value_changed(clone!(
@@ -413,6 +515,12 @@ impl ChatHistory {
         }
     }
 
+    fn clear_viewed_message_ids(&self) {
+        let imp = self.imp();
+        imp.viewed_message_ids.borrow_mut().clear();
+        imp.viewed_message_ids_changed.set(false);
+    }
+
     pub(crate) fn message_menu(&self, row: &ui::MessageRow) -> &gtk::PopoverMenu {
         let menu = self.imp().message_menu.get_or_init(|| {
             let menu = gtk::Builder::from_resource(
@@ -459,12 +567,15 @@ impl ChatHistory {
             false,
         ));
 
-        let is_document = row.message().downcast_ref::<model::Message>().is_some_and(|message| {
-            matches!(
-                message.content().0,
-                tdlib::enums::MessageContent::MessageDocument(_)
-            )
-        });
+        let is_document = row
+            .message()
+            .downcast_ref::<model::Message>()
+            .is_some_and(|message| {
+                matches!(
+                    message.content().0,
+                    tdlib::enums::MessageContent::MessageDocument(_)
+                )
+            });
         if is_document {
             section.append_item(&append_item(
                 &gettext("_Save to Downloads"),
@@ -536,6 +647,206 @@ impl ChatHistory {
         self.imp().chat.upgrade()
     }
 
+    pub(crate) fn topic(&self) -> Option<model::ForumTopic> {
+        self.imp().topic.upgrade()
+    }
+
+    pub(crate) fn connect_topic_deleted<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("topic-deleted", true, move |values| {
+            let obj = values[0].get().unwrap();
+            f(&obj);
+            None
+        })
+    }
+
+    pub(crate) fn connect_topic_selected<F: Fn(&Self, Option<model::ForumTopic>) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("topic-selected", true, move |values| {
+            let obj = values[0].get().unwrap();
+            let topic = values[1].get::<Option<model::ForumTopic>>().unwrap();
+            f(obj, topic);
+            None
+        })
+    }
+
+    fn setup_signal_groups(&self) {
+        let imp = self.imp();
+
+        let chat_signal_group = glib::SignalGroup::new::<model::Chat>();
+        for property in [
+            "unread-count",
+            "title",
+            "permissions",
+            "is-forum",
+            "view-as-topics",
+        ] {
+            chat_signal_group.connect_notify_local(
+                Some(property),
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_, _| {
+                        obj.update_unread_count_label();
+                        obj.update_topic_header();
+                    }
+                ),
+            );
+        }
+        imp.chat_signal_group.set(chat_signal_group).unwrap();
+
+        let supergroup_signal_group = glib::SignalGroup::new::<model::Supergroup>();
+        supergroup_signal_group.connect_notify_local(
+            Some("status"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_topic_actions();
+                }
+            ),
+        );
+        imp.supergroup_signal_group
+            .set(supergroup_signal_group)
+            .unwrap();
+
+        let topic_signal_group = glib::SignalGroup::new::<model::ForumTopic>();
+        for property in [
+            "name",
+            "icon-color",
+            "icon-custom-emoji-id",
+            "is-closed",
+            "is-pinned",
+            "unread-count",
+            "is-created-by-me",
+        ] {
+            topic_signal_group.connect_notify_local(
+                Some(property),
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_, _| {
+                        obj.update_topic_header();
+                    }
+                ),
+            );
+        }
+        imp.topic_signal_group.set(topic_signal_group).unwrap();
+    }
+
+    fn update_unread_count_label(&self) {
+        let count = if let Some(topic) = self.topic() {
+            topic.unread_count()
+        } else if let Some(chat) = self.chat() {
+            chat.unread_count()
+        } else {
+            0
+        };
+
+        let label = &self.imp().unread_count_label;
+        if count > 0 {
+            label.set_label(&count.to_string());
+            label.set_visible(true);
+        } else {
+            label.set_label("");
+            label.set_visible(false);
+        }
+    }
+
+    fn update_topic_header(&self) {
+        let imp = self.imp();
+
+        if let Some(topic) = self.topic() {
+            imp.title_stack.set_visible_child_name("topic");
+            imp.topic_icon.set_item(Some(topic.clone().upcast()));
+            imp.topic_title_label.set_label(&topic.name());
+
+            let mut subtitle = self.chat().map(|chat| chat.title()).unwrap_or_default();
+            if topic.is_closed() {
+                subtitle = if subtitle.is_empty() {
+                    gettext("Closed")
+                } else {
+                    crate::i18n::gettext_f("{chat} · Closed", &[("chat", &subtitle)])
+                };
+            }
+            imp.topic_subtitle_label.set_label(&subtitle);
+            imp.topic_subtitle_label.set_visible(!subtitle.is_empty());
+        } else {
+            imp.title_stack.set_visible_child_name("chat");
+            imp.topic_icon.set_item(None);
+        }
+
+        self.update_unread_count_label();
+        self.update_topic_actions();
+    }
+
+    fn update_topic_actions(&self) {
+        let topic = self.topic();
+        let has_topic = topic.is_some();
+        let can_manage = topic.as_ref().is_some_and(|topic| topic.can_manage());
+        let can_pin = topic.as_ref().is_some_and(|topic| topic.can_pin());
+        let can_delete = topic.as_ref().is_some_and(|topic| topic.can_delete());
+        let is_closed = topic.as_ref().is_some_and(|topic| topic.is_closed());
+        let is_pinned = topic.as_ref().is_some_and(|topic| topic.is_pinned());
+
+        self.action_set_enabled("chat-history.edit-topic", has_topic && can_manage);
+        self.action_set_enabled(
+            "chat-history.close-topic",
+            has_topic && can_manage && !is_closed,
+        );
+        self.action_set_enabled(
+            "chat-history.reopen-topic",
+            has_topic && can_manage && is_closed,
+        );
+        self.action_set_enabled(
+            "chat-history.pin-topic",
+            has_topic && can_pin && !is_pinned,
+        );
+        self.action_set_enabled(
+            "chat-history.unpin-topic",
+            has_topic && can_pin && is_pinned,
+        );
+        self.action_set_enabled("chat-history.delete-topic", has_topic && can_delete);
+        self.action_set_enabled(
+            "chat-history.view-as-topics",
+            self.chat()
+                .is_some_and(|chat| chat.is_forum() && !chat.view_as_topics()),
+        );
+    }
+
+    async fn delete_topic(&self) {
+        let Some(topic) = self.topic() else {
+            return;
+        };
+        let parent = self.parent_window();
+        if !super::forum_topics::confirm_and_delete_topic(parent.as_ref(), &topic).await {
+            return;
+        }
+        self.emit_by_name::<()>("topic-deleted", &[]);
+    }
+
+    fn clear_history_model(&self) {
+        let imp = self.imp();
+
+        if let Some((model, handler)) = imp.gap_handler.borrow_mut().take() {
+            if let Some(model) = model.upgrade() {
+                model.disconnect(handler);
+            }
+        }
+
+        let generation = imp.fill_generation.get().wrapping_add(1);
+        imp.fill_generation.set(generation);
+        imp.is_loading_messages.set(false);
+        imp.list_view.set_model(None::<&gtk::NoSelection>);
+        imp.model.replace(None);
+        imp.jump_stack.borrow_mut().clear();
+        self.clear_viewed_message_ids();
+    }
+
     /// Opens or closes the chat in TDLib. While a chat is opened in TDLib,
     /// no notifications are created for it.
     pub(crate) fn set_chat_open(&self, open: bool) {
@@ -556,6 +867,11 @@ impl ChatHistory {
 
         let imp = self.imp();
 
+        // A different chat has different topics.
+        if self.topic().is_some() {
+            self.set_topic(None);
+        }
+
         // Stored jump positions belong to the old chat.
         imp.jump_stack.borrow_mut().clear();
         imp.jump_anchor_seen.set(false);
@@ -563,6 +879,15 @@ impl ChatHistory {
         if let Some(chat) = old_chat {
             perform_chat_action(chat.as_ref(), tdlib::functions::close_chat);
         }
+
+        imp.chat.set(chat);
+        imp.chat_signal_group.get().unwrap().set_target(chat);
+        let supergroup = chat.and_then(|chat| chat.chat_type().supergroup().cloned());
+        imp.supergroup_signal_group
+            .get()
+            .unwrap()
+            .set_target(supergroup.as_ref());
+        imp.topic_bar.set_chat(chat);
 
         if let Some(chat) = chat {
             log::debug!(
@@ -592,21 +917,79 @@ impl ChatHistory {
             // consumed regardless of whether it matches, so that a stale jump
             // can't hijack a later chat selection.
             let pending_jump = imp.pending_jump.take();
-            let model = if pending_jump.0 == chat.id() && pending_jump.1 != 0 {
-                log::debug!("Opening chat {} at message {}", chat.id(), pending_jump.1);
+            if !chat.shows_topics() {
+                let model = if pending_jump.0 == chat.id() && pending_jump.1 != 0 {
+                    log::debug!("Opening chat {} at message {}", chat.id(), pending_jump.1);
 
-                model::ChatHistoryModel::new_for_message(chat, pending_jump.1)
-            } else {
-                model::ChatHistoryModel::new(chat)
-            };
+                    model::ChatHistoryModel::new_for_message(chat, None, pending_jump.1)
+                } else {
+                    model::ChatHistoryModel::new(chat, None)
+                };
 
-            self.set_history_model(chat, &model);
+                self.set_history_model(chat, &model);
+            } else if pending_jump.0 == chat.id() && pending_jump.1 != 0 {
+                log::debug!(
+                    "Cannot jump directly to message {} in forum chat {}; showing topics",
+                    pending_jump.1,
+                    chat.id()
+                );
+            }
+
+            if chat.shows_topics() {
+                self.clear_history_model();
+            }
 
             perform_chat_action(chat, tdlib::functions::open_chat);
+        } else {
+            self.clear_history_model();
         }
 
-        imp.chat.set(chat);
+        self.update_topic_header();
         self.notify("chat");
+    }
+
+    pub(crate) fn set_topic(&self, topic: Option<&model::ForumTopic>) {
+        let old_topic = self.topic();
+        if old_topic.as_ref() == topic {
+            return;
+        }
+
+        let imp = self.imp();
+        imp.topic.set(topic);
+        imp.topic_signal_group.get().unwrap().set_target(topic);
+        imp.topic_bar.set_selected_topic(topic);
+
+        if let Some(chat) = self.chat() {
+            if let Some(topic) = topic {
+                let model = model::ChatHistoryModel::new(&chat, Some(topic));
+                self.set_history_model(&chat, &model);
+            } else if chat.shows_topics() {
+                self.clear_history_model();
+            } else if old_topic.is_some() || imp.model.borrow().is_none() {
+                let model = model::ChatHistoryModel::new(&chat, None);
+                self.set_history_model(&chat, &model);
+            }
+        }
+
+        self.update_topic_header();
+        self.notify("topic");
+    }
+
+    pub(crate) fn refresh_for_view_mode(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+
+        let imp = self.imp();
+        if chat.shows_topics() {
+            if self.topic().is_none() {
+                self.clear_history_model();
+            }
+        } else if imp.model.borrow().is_none() {
+            let model = model::ChatHistoryModel::new(&chat, self.topic().as_ref());
+            self.set_history_model(&chat, &model);
+        }
+        self.update_topic_header();
     }
 
     /// Creates the model shown by the list view, which wraps the chat history
@@ -727,6 +1110,11 @@ impl ChatHistory {
         // The anchor of the new history was not seen in the viewport yet.
         imp.jump_anchor_seen.set(false);
 
+        // Rows of the previous history may still have been mapped while the
+        // new one was loading. Discard their message IDs before installing the
+        // new model so they are never reported as viewed in its context.
+        self.clear_viewed_message_ids();
+
         let selection = gtk::NoSelection::new(Some(list_view_model));
         imp.list_view.set_model(Some(&selection));
 
@@ -764,6 +1152,7 @@ impl ChatHistory {
         // can't start a concurrent load before the initial fill below had
         // a chance to run.
         imp.is_loading_messages.set(true);
+        self.clear_viewed_message_ids();
 
         // Invalidate any fill that is still in flight, so that it can't
         // install its model over this one.
@@ -1022,7 +1411,8 @@ impl ChatHistory {
             }
         }
 
-        let model = model::ChatHistoryModel::new_for_message(&chat, message_id);
+        let model =
+            model::ChatHistoryModel::new_for_message(&chat, self.topic().as_ref(), message_id);
 
         self.set_history_model(&chat, &model);
     }
@@ -1369,12 +1759,15 @@ impl ChatHistory {
             }
         }
 
+        let topic = self.topic();
         let model = match position {
-            HistoryPosition::Newest => model::ChatHistoryModel::new_at_newest(&chat),
+            HistoryPosition::Newest => {
+                model::ChatHistoryModel::new_at_newest(&chat, topic.as_ref())
+            }
             HistoryPosition::Message {
                 id,
                 is_unread_anchor,
-            } => model::ChatHistoryModel::new_anchored(&chat, id, is_unread_anchor),
+            } => model::ChatHistoryModel::new_anchored(&chat, topic.as_ref(), id, is_unread_anchor),
         };
 
         self.set_history_model(&chat, &model);
@@ -1388,7 +1781,7 @@ impl ChatHistory {
             return;
         };
 
-        let model = model::ChatHistoryModel::new_at_newest(&chat);
+        let model = model::ChatHistoryModel::new_at_newest(&chat, self.topic().as_ref());
 
         self.set_history_model(&chat, &model);
     }
@@ -1419,24 +1812,76 @@ impl ChatHistory {
     pub(crate) fn view_messages(&self) {
         let imp = self.imp();
 
+        // The previously shown history may belong to another topic or chat
+        // while the new model is still loading.
+        if imp.is_loading_messages.get() {
+            return;
+        }
+
         if imp.viewed_message_ids_changed.get() {
             imp.viewed_message_ids_changed.set(false);
 
             let chat = self.chat().unwrap();
             let chat_id = chat.id();
             let client_id = chat.session_().client_().id();
+            let topic = self.topic();
+            let is_forum = chat.is_forum();
             let viewed_message_ids =
                 Vec::from_iter(imp.viewed_message_ids.borrow().iter().copied());
 
             log::debug!(
-                "Reporting {count} viewed messages to TDLib (chat_id = {chat_id})",
+                "Reporting {count} viewed messages to TDLib (chat_id = {chat_id}, topic = {:?})",
+                topic.as_ref().map(|topic| topic.id()),
                 count = viewed_message_ids.len(),
             );
 
+            // TDLib requires all messages in a single viewMessages request to
+            // belong to the same forum topic. In "View as Messages" mode the
+            // history contains messages from several topics, so split them.
+            let message_id_groups: Vec<Vec<i64>> = if is_forum {
+                let mut groups_by_topic: HashMap<i32, Vec<i64>> = HashMap::new();
+                let mut groups = Vec::new();
+                for message_id in viewed_message_ids {
+                    if let Some(topic_id) =
+                        chat.message(message_id).map(|message| message.topic_id())
+                    {
+                        groups_by_topic
+                            .entry(topic_id)
+                            .or_default()
+                            .push(message_id);
+                    } else {
+                        // The topic of a message that isn't cached is unknown.
+                        // Send it on its own so it can't be mixed with another
+                        // topic.
+                        groups.push(vec![message_id]);
+                    }
+                }
+                groups.extend(groups_by_topic.into_values());
+                groups
+            } else {
+                vec![viewed_message_ids]
+            };
+
+            let use_forum_topic_source = topic.is_some();
+
             utils::spawn(async move {
-                tdlib::functions::view_messages(chat_id, viewed_message_ids, None, true, client_id)
+                for message_ids in message_id_groups {
+                    let source = use_forum_topic_source
+                        .then_some(tdlib::enums::MessageSource::ForumTopicHistory);
+                    if let Err(err) = tdlib::functions::view_messages(
+                        chat_id,
+                        message_ids,
+                        source,
+                        true,
+                        client_id,
+                    )
                     .await
-                    .unwrap();
+                    {
+                        log::warn!(
+                            "Failed to report viewed messages to TDLib (chat_id = {chat_id}): {err:?}"
+                        );
+                    }
+                }
             });
         }
     }

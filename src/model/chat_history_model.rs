@@ -79,6 +79,7 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct ChatHistoryModel {
         pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) topic: glib::WeakRef<model::ForumTopic>,
         pub(super) is_loading_older: Cell<bool>,
         pub(super) is_loading_newer: Cell<bool>,
         /// The message id from which the initial messages are loaded.
@@ -161,33 +162,40 @@ impl ChatHistoryModel {
     /// If the chat has unread messages, the history is anchored at the last
     /// read message, so that the messages are loaded around it instead of the
     /// last message of the chat.
-    pub(crate) fn new(chat: &model::Chat) -> Self {
-        let anchor = if chat.unread_count() > 0 {
-            chat.last_read_inbox_message_id()
+    pub(crate) fn new(chat: &model::Chat, topic: Option<&model::ForumTopic>) -> Self {
+        let unread_count = topic
+            .map(|t| t.unread_count())
+            .unwrap_or_else(|| chat.unread_count());
+        let anchor = if unread_count > 0 {
+            topic
+                .map(|t| t.last_read_inbox_message_id())
+                .unwrap_or_else(|| chat.last_read_inbox_message_id())
         } else {
             0
         };
 
         log::debug!(
-            "Creating chat history model for chat {} (unread_count = {}, anchor = {}, at_newest = {})",
+            "Creating chat history model for chat {} topic {:?} (unread_count = {}, anchor = {}, at_newest = {})",
             chat.id(),
-            chat.unread_count(),
+            topic.map(|t| t.id()),
+            unread_count,
             anchor,
             anchor == 0,
         );
 
-        Self::with_anchor(chat, anchor, anchor != 0, anchor == 0)
+        Self::with_anchor(chat, topic, anchor, anchor != 0, anchor == 0)
     }
 
     /// Creates a `ChatHistoryModel` for the specified chat, anchored at the
     /// newest message of the chat, even if it has unread messages.
-    pub(crate) fn new_at_newest(chat: &model::Chat) -> Self {
+    pub(crate) fn new_at_newest(chat: &model::Chat, topic: Option<&model::ForumTopic>) -> Self {
         log::debug!(
-            "Creating chat history model for chat {} (anchor = 0, at_newest = true)",
+            "Creating chat history model for chat {} topic {:?} (anchor = 0, at_newest = true)",
             chat.id(),
+            topic.map(|t| t.id()),
         );
 
-        Self::with_anchor(chat, 0, false, true)
+        Self::with_anchor(chat, topic, 0, false, true)
     }
 
     /// Creates a `ChatHistoryModel` for the specified chat, anchored at the
@@ -196,8 +204,12 @@ impl ChatHistoryModel {
     /// This can be used to show a specific message of a chat, e.g. when
     /// jumping to a replied message, without having to load the whole history
     /// in between.
-    pub(crate) fn new_for_message(chat: &model::Chat, message_id: MessageId) -> Self {
-        Self::with_anchor(chat, message_id, false, false)
+    pub(crate) fn new_for_message(
+        chat: &model::Chat,
+        topic: Option<&model::ForumTopic>,
+        message_id: MessageId,
+    ) -> Self {
+        Self::with_anchor(chat, topic, message_id, false, false)
     }
 
     /// Creates a `ChatHistoryModel` for the specified chat, anchored at the
@@ -205,19 +217,22 @@ impl ChatHistoryModel {
     /// last read message of a chat with unread messages.
     pub(crate) fn new_anchored(
         chat: &model::Chat,
+        topic: Option<&model::ForumTopic>,
         message_id: MessageId,
         is_unread_anchor: bool,
     ) -> Self {
         log::debug!(
-            "Creating chat history model for chat {} (anchor = {message_id}, is_unread_anchor = {is_unread_anchor})",
+            "Creating chat history model for chat {} topic {:?} (anchor = {message_id}, is_unread_anchor = {is_unread_anchor})",
             chat.id(),
+            topic.map(|t| t.id()),
         );
 
-        Self::with_anchor(chat, message_id, is_unread_anchor, false)
+        Self::with_anchor(chat, topic, message_id, is_unread_anchor, false)
     }
 
     fn with_anchor(
         chat: &model::Chat,
+        topic: Option<&model::ForumTopic>,
         anchor: MessageId,
         is_unread_anchor: bool,
         at_newest: bool,
@@ -226,6 +241,7 @@ impl ChatHistoryModel {
 
         let imp = obj.imp();
         imp.chat.set(Some(chat));
+        imp.topic.set(topic);
         imp.anchor.set(anchor);
         imp.is_unread_anchor.set(is_unread_anchor);
         imp.at_newest.set(at_newest);
@@ -250,41 +266,46 @@ impl ChatHistoryModel {
                     obj.handle_deleted_message(message);
                 }
             )));
-        imp.handlers
-            .borrow_mut()
-            .push(chat.connect_last_message_notify(clone!(
-                #[weak]
-                obj,
-                move |chat| {
-                    let imp = obj.imp();
-
-                    // During the initial fill, or with an empty list,
-                    // `newest_loaded_id` is meaningless.
-                    if !imp.initial_fill_done.get() || !obj.at_newest() {
-                        return;
+        if topic.is_none() {
+            imp.handlers
+                .borrow_mut()
+                .push(chat.connect_last_message_notify(clone!(
+                    #[weak]
+                    obj,
+                    move |chat| {
+                        obj.check_newest_gap(chat.last_message());
                     }
-                    let Some(last) = chat.last_message() else {
-                        return;
-                    };
-                    let Some(newest_loaded) = obj.newest_loaded_id() else {
-                        return;
-                    };
-
-                    if last.id() > newest_loaded && !obj.contains(last.id()) {
-                        // The newest message wasn't delivered through
-                        // `new-message`, so there may be a gap between it and
-                        // the loaded window.
-                        log::debug!(
-                            "Gap detected at the newest end (newest_loaded = {newest_loaded}, last_message = {})",
-                            last.id(),
-                        );
-                        imp.at_newest.set(false);
-                        obj.emit_by_name::<()>("gap-detected", &[]);
-                    }
-                }
-            )));
+                )));
+        }
 
         obj
+    }
+
+    fn check_newest_gap(&self, last: Option<model::Message>) {
+        let imp = self.imp();
+
+        // During the initial fill, or with an empty list, `newest_loaded_id`
+        // is meaningless.
+        if !imp.initial_fill_done.get() || !self.at_newest() {
+            return;
+        }
+        let Some(last) = last else {
+            return;
+        };
+        let Some(newest_loaded) = self.newest_loaded_id() else {
+            return;
+        };
+
+        if last.id() > newest_loaded && !self.contains(last.id()) {
+            // The newest message wasn't delivered through `new-message`, so
+            // there may be a gap between it and the loaded window.
+            log::debug!(
+                "Gap detected at the newest end (newest_loaded = {newest_loaded}, last_message = {})",
+                last.id(),
+            );
+            imp.at_newest.set(false);
+            self.emit_by_name::<()>("gap-detected", &[]);
+        }
     }
 
     pub(crate) fn connect_gap_detected<F: Fn(&Self) + 'static>(
@@ -296,6 +317,29 @@ impl ChatHistoryModel {
             f(&obj);
             None
         })
+    }
+
+    pub(crate) fn topic(&self) -> Option<model::ForumTopic> {
+        self.imp().topic.upgrade()
+    }
+
+    fn message_matches_topic(topic: &model::ForumTopic, message: &model::Message) -> bool {
+        let topic_id = message.topic_id();
+        topic_id == topic.id() || (topic.is_general() && topic_id == 0)
+    }
+
+    fn matches_topic(&self, message: &model::Message) -> bool {
+        match self.topic() {
+            Some(topic) => Self::message_matches_topic(&topic, message),
+            None => true,
+        }
+    }
+
+    fn last_message(&self) -> Option<model::Message> {
+        match self.topic() {
+            Some(topic) => topic.last_message(),
+            None => self.chat().last_message(),
+        }
     }
 
     /// Fetches a page of messages, preferring TDLib's local database.
@@ -311,9 +355,35 @@ impl ChatHistoryModel {
         keep: impl Fn(&model::Message) -> bool,
     ) -> Result<Result<Vec<model::Message>, LoadOutcome>, ChatHistoryError> {
         let chat = self.chat();
+        let topic = self.topic();
         let filter = |messages: Vec<model::Message>| -> Vec<model::Message> {
-            messages.into_iter().filter(|m| keep(m)).collect()
+            messages
+                .into_iter()
+                .filter(|m| {
+                    keep(m)
+                        && topic
+                            .as_ref()
+                            .is_none_or(|t| Self::message_matches_topic(t, m))
+                })
+                .collect()
         };
+
+        if let Some(topic) = self.topic() {
+            // TDLib doesn't expose a local-only variant of
+            // getForumTopicHistory, so every page is fetched from the
+            // server. The first call fills the local cache for subsequent
+            // requests.
+            let messages = filter(
+                chat.get_forum_topic_history(topic.id(), from, offset, limit)
+                    .await
+                    .map_err(ChatHistoryError::Tdlib)?,
+            );
+            return Ok(if messages.is_empty() {
+                Err(LoadOutcome::End)
+            } else {
+                Ok(messages)
+            });
+        }
 
         let local = filter(
             chat.get_chat_history(from, offset, limit, true)
@@ -494,8 +564,10 @@ impl ChatHistoryModel {
                     // anchor itself is. Show it instead of making the first
                     // paint wait for the server.
                     if let Some(message) = self.chat().fetch_message_local(anchor).await {
+                        if !self.matches_topic(&message) {
+                            return Ok(LoadOutcome::LocalExhausted);
+                        }
                         let is_last = self
-                            .chat()
                             .last_message()
                             .is_some_and(|last| last.id() == message.id());
                         self.insert(message);
@@ -513,7 +585,6 @@ impl ChatHistoryModel {
 
         let count = messages.len();
         let reached_newest = self
-            .chat()
             .last_message()
             .is_some_and(|last| messages.iter().any(|m| m.id() == last.id()));
 
@@ -540,8 +611,11 @@ impl ChatHistoryModel {
             };
 
             if let Some(message) = anchor_message {
+                if !self.matches_topic(&message) {
+                    log::debug!("load_around_anchor: anchor {anchor} doesn't belong to this topic");
+                    return Ok(LoadOutcome::Loaded(added));
+                }
                 let is_last = self
-                    .chat()
                     .last_message()
                     .is_some_and(|last| last.id() == message.id());
                 self.insert(message);
@@ -1064,6 +1138,9 @@ impl ChatHistoryModel {
     }
 
     fn handle_new_message(&self, message: model::Message) {
+        if !self.matches_topic(&message) {
+            return;
+        }
         if !self.imp().at_newest.get() {
             // There might be messages between the newest loaded message and
             // this one that are not loaded yet. Keep the message pending

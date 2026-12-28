@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
@@ -23,8 +25,13 @@ mod imp {
         pub(super) item: RefCell<Option<glib::Object>>,
         pub(super) user_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
+        pub(super) topic_signal_group: OnceCell<glib::SignalGroup>,
+        pub(super) custom_color: Cell<i32>,
+        pub(super) color_class: RefCell<Option<String>>,
         #[template_child]
         pub(super) avatar: TemplateChild<adw::Avatar>,
+        #[template_child]
+        pub(super) custom_emoji_image: TemplateChild<gtk::Image>,
     }
 
     #[glib::object_subclass]
@@ -57,6 +64,9 @@ mod imp {
                     glib::ParamSpecInt::builder("size")
                         .explicit_notify()
                         .build(),
+                    glib::ParamSpecInt::builder("custom-color")
+                        .explicit_notify()
+                        .build(),
                 ]
             })
         }
@@ -68,6 +78,7 @@ mod imp {
                 "item" => obj.set_item(value.get().unwrap()),
                 "custom-text" => obj.set_custom_text(value.get().unwrap()),
                 "size" => obj.set_size(value.get().unwrap()),
+                "custom-color" => obj.set_custom_color(value.get().unwrap()),
                 _ => unimplemented!(),
             }
         }
@@ -79,6 +90,7 @@ mod imp {
                 "item" => obj.item().to_value(),
                 "custom-text" => obj.custom_text().to_value(),
                 "size" => obj.size().to_value(),
+                "custom-color" => obj.custom_color().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -141,6 +153,20 @@ fn appearance_for_chat(chat: &model::Chat) -> AvatarAppearance {
             show_initials: true,
         }
     }
+}
+
+thread_local! {
+    static COLOR_PROVIDERS: RefCell<HashMap<i32, gtk::CssProvider>> =
+        RefCell::new(HashMap::new());
+}
+
+fn topic_fallback_text(topic: &model::ForumTopic) -> String {
+    topic
+        .name()
+        .chars()
+        .find(|c| !c.is_whitespace())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string())
 }
 
 impl Avatar {
@@ -216,6 +242,31 @@ impl Avatar {
         );
 
         imp.chat_signal_group.set(chat_signal_group).unwrap();
+
+        let topic_signal_group = glib::SignalGroup::new::<model::ForumTopic>();
+        topic_signal_group.connect_notify_local(
+            Some("name"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_display_name();
+                }
+            ),
+        );
+        for property in ["icon-color", "icon-custom-emoji-id", "is-general"] {
+            topic_signal_group.connect_notify_local(
+                Some(property),
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_, _| {
+                        obj.update_avatar();
+                    }
+                ),
+            );
+        }
+        imp.topic_signal_group.set(topic_signal_group).unwrap();
     }
 
     fn load_image(&self, avatar: Option<model::Avatar>, session: model::ClientStateSession) {
@@ -248,17 +299,57 @@ impl Avatar {
         imp.avatar.set_custom_image(gdk::Paintable::NONE);
         imp.avatar.set_icon_name(None);
         imp.avatar.set_show_initials(true);
+        imp.custom_emoji_image.set_paintable(None::<&gdk::Texture>);
+        imp.custom_emoji_image.set_visible(false);
+        self.apply_custom_color(0);
 
         if let Some(item) = self.item() {
-            if let Some(user) = item.downcast_ref::<model::User>() {
+            if let Some(topic) = item.downcast_ref::<model::ForumTopic>() {
+                self.apply_custom_color(topic.icon_color());
+
+                let custom_emoji_id = topic.icon_custom_emoji_id();
+                if custom_emoji_id == 0 {
+                    imp.avatar.set_text(Some(&topic_fallback_text(topic)));
+                    return;
+                }
+
+                imp.avatar.set_text(Some(&topic_fallback_text(topic)));
+
+                let session = topic.chat_().session_();
+                if let Some(texture) = session.custom_emoji_texture(custom_emoji_id) {
+                    self.show_topic_emoji(texture);
+                } else {
+                    let receiver = session.request_custom_emoji(custom_emoji_id);
+                    utils::spawn(clone!(
+                        #[weak(rename_to = obj)]
+                        self,
+                        async move {
+                            let texture = receiver.recv().await.ok().flatten();
+                            let Some(texture) = texture else {
+                                return;
+                            };
+                            let Some(item) = obj.item() else {
+                                return;
+                            };
+                            let Some(topic) = item.downcast_ref::<model::ForumTopic>() else {
+                                return;
+                            };
+                            if topic.icon_custom_emoji_id() != custom_emoji_id {
+                                return;
+                            }
+                            obj.show_topic_emoji(texture);
+                        }
+                    ));
+                }
+            } else if let Some(user) = item.downcast_ref::<model::User>() {
                 let appearance = appearance_for_user(user);
                 imp.avatar.set_icon_name(appearance.icon_name);
                 imp.avatar.set_show_initials(appearance.show_initials);
 
-                // A photo replaces the default appearance.
                 if appearance.icon_name.is_none() {
                     self.load_image(user.avatar(), user.session_());
                 }
+                self.apply_custom_color(self.custom_color());
             } else if let Some(chat) = item.downcast_ref::<model::Chat>() {
                 let appearance = appearance_for_chat(chat);
                 imp.avatar.set_icon_name(appearance.icon_name);
@@ -267,8 +358,56 @@ impl Avatar {
                 if appearance.icon_name.is_none() {
                     self.load_image(chat.avatar(), chat.session_());
                 }
+                self.apply_custom_color(self.custom_color());
             }
         }
+    }
+
+    fn show_topic_emoji(&self, texture: gdk::Texture) {
+        let imp = self.imp();
+        imp.avatar.set_text(Some(""));
+        imp.custom_emoji_image.set_paintable(Some(&texture));
+        imp.custom_emoji_image.set_visible(true);
+        self.update_custom_emoji_size();
+    }
+
+    fn update_custom_emoji_size(&self) {
+        let size = self.imp().avatar.size();
+        self.imp()
+            .custom_emoji_image
+            .set_pixel_size((size * 3 / 5).max(10));
+    }
+
+    fn apply_custom_color(&self, color: i32) {
+        let imp = self.imp();
+        if let Some(class_name) = imp.color_class.borrow_mut().take() {
+            imp.avatar.remove_css_class(&class_name);
+        }
+
+        if color == 0 {
+            return;
+        }
+
+        let color = color & 0xFFFFFF;
+        let class_name = format!("custom-color-{color:06x}");
+        COLOR_PROVIDERS.with(|providers| {
+            let mut providers = providers.borrow_mut();
+            if !providers.contains_key(&color) {
+                let provider = gtk::CssProvider::new();
+                provider.load_from_string(&format!(
+                    "avatar.{class_name} {{ background-color: #{color:06X}; color: #FFFFFF; }}"
+                ));
+                let display = imp.avatar.display();
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    &provider,
+                    gtk::STYLE_PROVIDER_PRIORITY_USER,
+                );
+                providers.insert(color, provider);
+            }
+        });
+        imp.avatar.add_css_class(&class_name);
+        imp.color_class.replace(Some(class_name));
     }
 
     fn update_display_name(&self) {
@@ -281,6 +420,12 @@ impl Avatar {
             } else if let Some(chat) = item.downcast_ref::<model::Chat>() {
                 imp.avatar
                     .set_text(appearance_for_chat(chat).text.as_deref());
+            } else if let Some(topic) = item.downcast_ref::<model::ForumTopic>() {
+                if imp.custom_emoji_image.is_visible() {
+                    imp.avatar.set_text(Some(""));
+                } else {
+                    imp.avatar.set_text(Some(&topic_fallback_text(topic)));
+                }
             }
         }
     }
@@ -312,6 +457,10 @@ impl Avatar {
             item.as_ref()
                 .and_then(|item| item.downcast_ref::<model::User>()),
         );
+        imp.topic_signal_group.get().unwrap().set_target(
+            item.as_ref()
+                .and_then(|item| item.downcast_ref::<model::ForumTopic>()),
+        );
 
         imp.item.replace(item);
 
@@ -336,6 +485,22 @@ impl Avatar {
 
     pub(crate) fn set_size(&self, size: i32) {
         self.imp().avatar.set_size(size);
+        self.update_custom_emoji_size();
         self.notify("size");
+    }
+
+    pub(crate) fn custom_color(&self) -> i32 {
+        self.imp().custom_color.get()
+    }
+
+    pub(crate) fn set_custom_color(&self, color: i32) {
+        if self.custom_color() == color {
+            return;
+        }
+        self.imp().custom_color.set(color);
+        if self.item().is_some_and(|item| !item.is::<model::ForumTopic>()) {
+            self.apply_custom_color(color);
+        }
+        self.notify("custom-color");
     }
 }

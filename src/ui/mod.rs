@@ -47,6 +47,9 @@ pub(crate) use self::session::ContactRow;
 pub(crate) use self::session::ContactsWindow;
 pub(crate) use self::session::Content;
 pub(crate) use self::session::EventRow;
+pub(crate) use self::session::ForumTopicBar;
+pub(crate) use self::session::ForumTopicDialog;
+pub(crate) use self::session::ForumTopics;
 pub(crate) use self::session::MediaAlbum;
 pub(crate) use self::session::MediaPicture;
 pub(crate) use self::session::MediaThumbnail;
@@ -104,6 +107,9 @@ pub(crate) fn init() {
     Avatar::static_type();
     AvatarMapMarker::static_type();
     AvatarWithSelection::static_type();
+    ForumTopicBar::static_type();
+    ForumTopicDialog::static_type();
+    ForumTopics::static_type();
     BlurOverlay::static_type();
     BlurredPicture::static_type();
     ChatActionBar::static_type();
@@ -176,7 +182,7 @@ pub(crate) fn init() {
     SidebarSearchSectionType::static_type();
     SidebarSettings::static_type();
     SidebarTabBar::static_type();
-    Waveform::static_type();
     Sticker::static_type();
+    Waveform::static_type();
     Window::static_type();
 }

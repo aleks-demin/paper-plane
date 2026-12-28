@@ -89,6 +89,36 @@ chatlist row > widget {
   padding: 6px 0;
 }
 
+forumtopics row > widget {
+  padding: 6px 0;
+}
+
+forumtopics row .unread-mention-count {
+  color: @accent_fg_color;
+  background-color: @accent_bg_color;
+  font-size: smaller;
+  font-weight: bold;
+  min-width: 1.7em;
+  border-radius: 9999px;
+  padding: 2px 0px;
+}
+
+forumtopics row .unread-count {
+  font-size: smaller;
+}
+
+forumtopics row .unread-count-unmuted {
+  background-color: @accent_bg_color;
+}
+
+forumtopics row .unread-count-muted {
+  background-color: @light_5;
+}
+
+forumtopics row minithumbnail {
+  border-radius: 3px;
+}
+
 chatlist row minithumbnail {
   border-radius: 3px;
 }
@@ -131,6 +161,11 @@ sidebarsearchitemrow {
 listview.chat-history {
   background: transparent;
   padding: 3px 0;
+}
+
+toggle-group.topic-bar {
+  background-color: color-mix(in srgb, currentColor 10%, @window_bg_color);
+  box-shadow: none;
 }
 
 listview.chat-history > row {

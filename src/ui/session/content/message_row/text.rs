@@ -131,6 +131,11 @@ impl ui::MessageBodyExt for MessageText {
 fn format_message_content_rich_text(content: tdlib::enums::MessageContent) -> RichText {
     match content {
         tdlib::enums::MessageContent::MessageText(content) => rich_text::parse(&content.text),
-        _ => RichText::from_italic_text(gettext("This message is unsupported")),
+        content => {
+            let debug = format!("{content:?}");
+            let content_type = debug.split('(').next().unwrap_or(&debug);
+            log::warn!("Unsupported message content type: {content_type}");
+            RichText::from_italic_text(gettext("This message is unsupported"))
+        }
     }
 }

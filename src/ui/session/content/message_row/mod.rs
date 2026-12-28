@@ -40,11 +40,11 @@ pub(crate) use self::animation::MessageAnimation;
 pub(crate) use self::animation_tile::AnimationTile;
 pub(crate) use self::body::MessageBodyExt;
 pub(crate) use self::bubble::MessageBubble;
+pub(crate) use self::caption::MessageCaption;
 pub(crate) use self::document::MessageDocument;
 pub(crate) use self::document::StatusIndicator as MessageDocumentStatusIndicator;
 pub(crate) use self::file_status::FileStatus;
 pub(crate) use self::indicators::MessageIndicators;
-pub(crate) use self::caption::MessageCaption;
 pub(crate) use self::location::MessageLocation;
 pub(crate) use self::media_album_widget::MediaAlbum;
 pub(crate) use self::media_download_button::MediaDownloadButton;
@@ -213,13 +213,9 @@ mod imp {
                     widget.save_document(false).await;
                 },
             );
-            klass.install_action_async(
-                "message-row.save-as",
-                None,
-                |widget, _, _| async move {
-                    widget.save_document(true).await;
-                },
-            );
+            klass.install_action_async("message-row.save-as", None, |widget, _, _| async move {
+                widget.save_document(true).await;
+            });
             klass.install_action("message-row.report", None, move |widget, _, _| {
                 widget.report_sponsored_message()
             });
@@ -1154,16 +1150,10 @@ fn clear_body(kind: ContentKind, body: &gtk::Widget) {
         ContentKind::Animation => body.downcast_ref::<ui::MessageAnimation>().unwrap().clear(),
         ContentKind::Document => body.downcast_ref::<ui::MessageDocument>().unwrap().clear(),
         ContentKind::Voice => body.downcast_ref::<ui::MessageVoiceNote>().unwrap().clear(),
-        ContentKind::Location => body
-            .downcast_ref::<ui::MessageLocation>()
-            .unwrap()
-            .clear(),
+        ContentKind::Location => body.downcast_ref::<ui::MessageLocation>().unwrap().clear(),
         ContentKind::Venue => body.downcast_ref::<ui::MessageVenue>().unwrap().clear(),
         ContentKind::Sticker => body.downcast_ref::<ui::MessageSticker>().unwrap().clear(),
-        ContentKind::Sponsored => body
-            .downcast_ref::<ui::MessageSponsored>()
-            .unwrap()
-            .clear(),
+        ContentKind::Sponsored => body.downcast_ref::<ui::MessageSponsored>().unwrap().clear(),
     }
 }
 
@@ -1184,3 +1174,4 @@ fn find_message_caption(widget: &gtk::Widget) -> Option<ui::MessageCaption> {
 
     None
 }
+

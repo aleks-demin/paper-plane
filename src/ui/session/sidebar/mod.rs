@@ -4,6 +4,7 @@ mod chat_folder;
 mod chat_list;
 mod contacts;
 mod data_storage_settings;
+mod forum_topics;
 mod general_settings;
 mod mini_thumbnail;
 mod profile_settings;
@@ -35,6 +36,7 @@ pub(crate) use self::chat_folder::Bar as ChatFolderBar;
 pub(crate) use self::chat_list::ChatList;
 pub(crate) use self::contacts::Contacts;
 pub(crate) use self::data_storage_settings::DataStorageSettings;
+pub(crate) use self::forum_topics::ForumTopics;
 pub(crate) use self::general_settings::GeneralSettings;
 pub(crate) use self::mini_thumbnail::MiniThumbnail;
 pub(crate) use self::profile_settings::ProfileSettings;
@@ -73,9 +75,13 @@ mod imp {
         pub(super) compact: Cell<bool>,
         #[property(get, set, nullable)]
         pub(super) selected_chat: glib::WeakRef<model::Chat>,
+        #[property(get, set, nullable)]
+        pub(super) selected_topic: glib::WeakRef<model::ForumTopic>,
         #[property(get, set = Self::set_session, explicit_notify)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         pub(super) row_menu: OnceCell<gtk::PopoverMenu>,
+        pub(super) topic_row_menu: OnceCell<gtk::PopoverMenu>,
+        pub(super) selected_chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) chat_stack_pages: RefCell<HashMap<String, ChatStackPage>>,
         pub(super) chat_folder_list_handlers: RefCell<Vec<glib::SignalHandlerId>>,
         pub(super) archive_list_handler: RefCell<Option<glib::SignalHandlerId>>,
@@ -90,6 +96,8 @@ mod imp {
         pub(super) contacts: TemplateChild<Contacts>,
         #[template_child]
         pub(super) main_view: TemplateChild<adw::ToolbarView>,
+        #[template_child]
+        pub(super) forum_topics: TemplateChild<ForumTopics>,
         #[template_child]
         pub(super) search: TemplateChild<Search>,
         #[template_child]
@@ -250,6 +258,7 @@ mod imp {
         #[template_callback]
         fn close_search(&self) {
             self.navigation_view.pop_to_tag("home");
+            self.obj().update_forum_topics_page();
         }
     }
 
@@ -290,6 +299,43 @@ mod imp {
             self.tab_bar.bind_stack(&self.main_stack);
             self.folder_bar.bind_stack(&self.chat_stack);
 
+            let selected_chat_signal_group = glib::SignalGroup::new::<model::Chat>();
+            for property in ["is-forum", "view-as-topics"] {
+                selected_chat_signal_group.connect_notify_local(
+                    Some(property),
+                    clone!(
+                        #[weak]
+                        obj,
+                        move |_, _| {
+                            obj.update_forum_topics_page();
+                        }
+                    ),
+                );
+            }
+            self.selected_chat_signal_group
+                .set(selected_chat_signal_group)
+                .unwrap();
+
+            obj.connect_notify_local(
+                Some("selected-chat"),
+                clone!(
+                    #[weak]
+                    obj,
+                    move |_, _| {
+                        obj.update_forum_topics_page();
+                    }
+                ),
+            );
+
+            self.forum_topics.connect_topic_activated(clone!(
+                #[weak]
+                obj,
+                move |_, _| {
+                    obj.activate_action("navigation.push", Some(&"content".to_variant()))
+                        .unwrap();
+                }
+            ));
+
             self.main_stack.connect_notify_local(
                 Some("visible-child-name"),
                 clone!(
@@ -314,8 +360,7 @@ mod imp {
                 };
 
                 if !sidebar.compact()
-                    && sidebar.imp().main_stack.visible_child_name().as_deref()
-                        == Some("settings")
+                    && sidebar.imp().main_stack.visible_child_name().as_deref() == Some("settings")
                     && sidebar.imp().settings.selected_option().is_none()
                 {
                     sidebar.show_general_settings();
@@ -398,6 +443,14 @@ mod imp {
                     gtk::Align::Start
                 });
             }
+
+            if let Some(menu) = self.topic_row_menu.get() {
+                menu.set_halign(if obj.direction() == gtk::TextDirection::Rtl {
+                    gtk::Align::End
+                } else {
+                    gtk::Align::Start
+                });
+            }
         }
     }
 }
@@ -414,6 +467,24 @@ impl Sidebar {
                 gtk::Builder::from_resource("/app/drey/paper-plane/ui/session/sidebar/row_menu.ui")
                     .object::<gtk::PopoverMenu>("menu")
                     .unwrap();
+
+            menu.set_halign(if self.direction() == gtk::TextDirection::Rtl {
+                gtk::Align::End
+            } else {
+                gtk::Align::Start
+            });
+
+            menu
+        })
+    }
+
+    pub(crate) fn topic_row_menu(&self) -> &gtk::PopoverMenu {
+        self.imp().topic_row_menu.get_or_init(|| {
+            let menu = gtk::Builder::from_resource(
+                "/app/drey/paper-plane/ui/session/content/forum_topics/row_menu.ui",
+            )
+            .object::<gtk::PopoverMenu>("menu")
+            .unwrap();
 
             menu.set_halign(if self.direction() == gtk::TextDirection::Rtl {
                 gtk::Align::End
@@ -519,6 +590,49 @@ impl Sidebar {
         self.imp().navigation_view.push_by_tag("archived-chats");
     }
 
+    fn page_in_stack(&self, tag: &str) -> bool {
+        let stack = self.imp().navigation_view.navigation_stack();
+        for position in 0..stack.n_items() {
+            if let Some(page) = stack
+                .item(position)
+                .and_downcast::<adw::NavigationPage>()
+            {
+                if page.tag().as_deref() == Some(tag) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn update_forum_topics_page(&self) {
+        let imp = self.imp();
+        let chat = self.selected_chat();
+        imp.selected_chat_signal_group
+            .get()
+            .unwrap()
+            .set_target(chat.as_ref());
+
+        if chat
+            .as_ref()
+            .is_some_and(|chat| chat.is_forum() && chat.shows_topics())
+        {
+            if !self.page_in_stack("forum-topics") {
+                imp.navigation_view.push_by_tag("forum-topics");
+            }
+        } else if imp.navigation_view.visible_page_tag().as_deref() == Some("forum-topics") {
+            imp.navigation_view.pop_to_tag("home");
+        }
+    }
+
+    pub(crate) fn handle_topic_deleted(&self, topic: &model::ForumTopic) {
+        if self.selected_topic().is_some_and(|selected| {
+            selected.id() == topic.id() && selected.chat_().id() == topic.chat_().id()
+        }) {
+            self.set_selected_topic(Option::<model::ForumTopic>::None);
+        }
+    }
+
     fn schedule_chat_stack_sync(&self) {
         let imp = self.imp();
         if imp.chat_stack_sync_pending.replace(true) {
@@ -582,6 +696,15 @@ impl Sidebar {
             self.bind_property("compact", &sidebar_chat_list, "compact")
                 .flags(glib::BindingFlags::SYNC_CREATE)
                 .build();
+            sidebar_chat_list.connect_chat_activated(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, chat| {
+                    if chat.is_forum() && chat.shows_topics() {
+                        obj.update_forum_topics_page();
+                    }
+                }
+            ));
 
             let scrolled = gtk::ScrolledWindow::builder()
                 .vexpand(true)
