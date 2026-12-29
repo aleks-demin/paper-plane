@@ -182,12 +182,7 @@ impl ChatFolderList {
         }
     }
 
-    pub(crate) fn set_unread_chat_count(
-        &self,
-        id: ChatFolderId,
-        count: i32,
-        unmuted_count: i32,
-    ) {
+    pub(crate) fn set_unread_chat_count(&self, id: ChatFolderId, count: i32, unmuted_count: i32) {
         if let Some(chat_list) = self.get(id) {
             chat_list.set_unread_chat_count(count);
             chat_list.set_unread_unmuted_chat_count(unmuted_count);

@@ -76,13 +76,7 @@ mod imp {
                 move |_, network_available| {
                     log::debug!("Network availability changed to {network_available}");
 
-                    let clients = obj
-                        .imp()
-                        .0
-                        .borrow()
-                        .values()
-                        .cloned()
-                        .collect::<Vec<_>>();
+                    let clients = obj.imp().0.borrow().values().cloned().collect::<Vec<_>>();
                     for client in clients {
                         utils::spawn(async move {
                             client.set_network_available(network_available).await;
@@ -332,17 +326,16 @@ impl ClientManager {
                 // Check the cheap, approximate statistics first so that the
                 // expensive full storage scan only runs when the limit is
                 // likely exceeded.
-                let over_limit = match tdlib::functions::get_storage_statistics_fast(client_id)
-                    .await
-                {
-                    Ok(tdlib::enums::StorageStatisticsFast::StorageStatisticsFast(statistics)) => {
-                        statistics.files_size > limit
-                    }
-                    Err(e) => {
-                        log::warn!("Error getting fast storage statistics: {e:?}");
-                        true
-                    }
-                };
+                let over_limit =
+                    match tdlib::functions::get_storage_statistics_fast(client_id).await {
+                        Ok(tdlib::enums::StorageStatisticsFast::StorageStatisticsFast(
+                            statistics,
+                        )) => statistics.files_size > limit,
+                        Err(e) => {
+                            log::warn!("Error getting fast storage statistics: {e:?}");
+                            true
+                        }
+                    };
 
                 if !over_limit {
                     return;

@@ -101,7 +101,10 @@ pub(crate) fn human_friendly_duration(mut seconds: i32) -> String {
         } else {
             gettext_f(
                 "{hours} h {seconds} s",
-                &[("hours", &hours.to_string()), ("seconds", &seconds.to_string())],
+                &[
+                    ("hours", &hours.to_string()),
+                    ("seconds", &seconds.to_string()),
+                ],
             )
         }
     } else {
@@ -201,7 +204,6 @@ pub(crate) fn ancestor<W: IsA<gtk::Widget>, T: IsA<gtk::Widget>>(widget: &W) -> 
         .and_downcast::<T>()
         .unwrap()
 }
-
 
 pub(crate) fn unparent_children<W: IsA<gtk::Widget>>(widget: &W) {
     let mut child = widget.first_child();

@@ -4,11 +4,10 @@ mod topic_bar;
 use adw::prelude::*;
 use gettextrs::gettext;
 
-use crate::model;
-use crate::utils;
-
 pub(crate) use self::dialog::ForumTopicDialog;
 pub(crate) use self::topic_bar::ForumTopicBar;
+use crate::model;
+use crate::utils;
 
 pub(crate) fn show_edit_dialog(parent: Option<&gtk::Window>, topic: &model::ForumTopic) {
     let dialog = ForumTopicDialog::new(&topic.chat_(), Some(topic));
@@ -90,5 +89,3 @@ pub(crate) async fn confirm_and_delete_topic(
         }
     }
 }
-
-

@@ -587,7 +587,10 @@ impl Avatar {
             return;
         }
         self.imp().custom_color.set(color);
-        if self.item().is_some_and(|item| !item.is::<model::ForumTopic>()) {
+        if self
+            .item()
+            .is_some_and(|item| !item.is::<model::ForumTopic>())
+        {
             self.apply_custom_color(color);
         }
         self.notify("custom-color");

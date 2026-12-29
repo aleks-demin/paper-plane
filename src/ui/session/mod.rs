@@ -65,12 +65,11 @@ pub(crate) use self::content::ViewerItem;
 use self::playback_manager::PlaybackManager;
 pub(crate) use self::sidebar::AppearanceSettings as SidebarAppearanceSettings;
 pub(crate) use self::sidebar::Avatar as SidebarAvatar;
-pub(crate) use self::sidebar::ForumTopics;
-
 pub(crate) use self::sidebar::ChatFolderBar as SidebarChatFolderBar;
 pub(crate) use self::sidebar::ChatList as SidebarChatList;
 pub(crate) use self::sidebar::Contacts as SidebarContacts;
 pub(crate) use self::sidebar::DataStorageSettings as SidebarDataStorageSettings;
+pub(crate) use self::sidebar::ForumTopics;
 pub(crate) use self::sidebar::GeneralSettings as SidebarGeneralSettings;
 pub(crate) use self::sidebar::MiniThumbnail as SidebarMiniThumbnail;
 pub(crate) use self::sidebar::ProfileSettings as SidebarProfileSettings;
@@ -82,10 +81,9 @@ pub(crate) use self::sidebar::SearchSection as SidebarSearchSection;
 pub(crate) use self::sidebar::SearchSectionRow as SidebarSearchSectionRow;
 pub(crate) use self::sidebar::SearchSectionType as SidebarSearchSectionType;
 pub(crate) use self::sidebar::Selection as SidebarSelection;
+pub(crate) use self::sidebar::Settings as SidebarSettings;
 pub(crate) use self::sidebar::Sidebar;
 pub(crate) use self::sidebar::TabBar as SidebarTabBar;
-pub(crate) use self::sidebar::Settings as SidebarSettings;
-
 use crate::model;
 use crate::types::ChatId;
 use crate::types::UserId;
@@ -408,8 +406,7 @@ impl Session {
                                 return;
                             };
                             if session.try_chat(chat.id).is_none() {
-                                if let Err(e) =
-                                    tdlib::functions::get_chat(chat.id, client_id).await
+                                if let Err(e) = tdlib::functions::get_chat(chat.id, client_id).await
                                 {
                                     log::debug!(
                                         "Failed to download chat {} for username {}: {e:?}",
@@ -437,9 +434,7 @@ impl Session {
                         }
                     },
                     Err(e) => {
-                        log::debug!(
-                            "Failed to resolve username {username_for_log}: {e:?}"
-                        );
+                        log::debug!("Failed to resolve username {username_for_log}: {e:?}");
                         utils::show_toast(&obj, gettext("Couldn't open this user"));
                     }
                 }

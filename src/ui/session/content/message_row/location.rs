@@ -236,17 +236,14 @@ impl MessageLocation {
                     imp.expire_source_id.replace(Some(source_id));
 
                     imp.caption_box.set_visible(true);
-                    utils::ancestor::<_, ui::MessageBubble>(self)
-                        .add_css_class("live-location");
+                    utils::ancestor::<_, ui::MessageBubble>(self).add_css_class("live-location");
                 } else {
                     imp.caption_box.set_visible(false);
-                    utils::ancestor::<_, ui::MessageBubble>(self)
-                        .remove_css_class("live-location");
+                    utils::ancestor::<_, ui::MessageBubble>(self).remove_css_class("live-location");
                 }
             } else {
                 imp.caption_box.set_visible(false);
-                utils::ancestor::<_, ui::MessageBubble>(self)
-                    .remove_css_class("live-location");
+                utils::ancestor::<_, ui::MessageBubble>(self).remove_css_class("live-location");
             }
 
             imp.map

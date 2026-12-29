@@ -101,7 +101,6 @@ impl ui::MessageBodyExt for MessageAnimation {
             return;
         }
 
-
         if let Some(binding) = imp.binding.take() {
             binding.unwatch();
         }

@@ -230,7 +230,6 @@ impl MessageReactions {
             }
         }
 
-
         if let Some(binding) = imp.reactions_binding.take() {
             binding.unwatch();
         }

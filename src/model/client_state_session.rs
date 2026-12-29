@@ -7,7 +7,9 @@ use glib::clone;
 use glib::prelude::*;
 use glib::subclass::prelude::*;
 use glib::Properties;
-use gtk::{gdk, gio, glib};
+use gtk::gdk;
+use gtk::gio;
+use gtk::glib;
 
 use crate::model;
 use crate::types::ChatId;

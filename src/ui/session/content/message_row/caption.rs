@@ -117,9 +117,7 @@ mod imp {
 
             if let Some(indicators) = obj.indicators() {
                 let indicators_size = indicators.cached_preferred_size();
-                let old = self
-                    .indicators_size
-                    .replace(Some(indicators_size));
+                let old = self.indicators_size.replace(Some(indicators_size));
 
                 let changed = old != Some(indicators_size);
                 if changed {
@@ -195,10 +193,7 @@ impl MessageCaption {
 
         self.imp().indicators.borrow().as_ref().map(|indicators| {
             let indicators_size = indicators.cached_preferred_size();
-            (
-                indicators_size.0 + INDICATORS_SPACING,
-                indicators_size.1,
-            )
+            (indicators_size.0 + INDICATORS_SPACING, indicators_size.1)
         })
     }
 
@@ -218,8 +213,7 @@ impl MessageCaption {
 
         let indicator = self.indicator_for_text(&rich_text);
         imp.rich_text.replace(rich_text);
-        imp.label
-            .set_rich_text(&imp.rich_text.borrow(), indicator);
+        imp.label.set_rich_text(&imp.rich_text.borrow(), indicator);
 
         self.notify("rich-text");
     }

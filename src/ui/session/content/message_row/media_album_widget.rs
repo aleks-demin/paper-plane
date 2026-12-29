@@ -1,10 +1,14 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+use std::cell::RefCell;
 
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
-use super::album_layout::{self, AlbumLayout, PhysicalSize, Rect};
+use super::album_layout::AlbumLayout;
+use super::album_layout::PhysicalSize;
+use super::album_layout::Rect;
+use super::album_layout::{self};
 use super::bubble::MAX_WIDTH as MESSAGE_MAX_WIDTH;
 use super::MediaTile;
 use crate::model;
@@ -133,9 +137,8 @@ mod imp {
                         // blurred backdrop, so the height never grows beyond
                         // the natural height.
                         let width = (_for_size as f64).min(layout.width.max(0.0));
-                        let height = scaled_height(layout, width)
-                            .max(MIN_HEIGHT as f64)
-                            .round() as i32;
+                        let height =
+                            scaled_height(layout, width).max(MIN_HEIGHT as f64).round() as i32;
                         (height, height, -1, -1)
                     } else {
                         let min_height = scaled_height(layout, MIN_WIDTH as f64)

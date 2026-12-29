@@ -166,13 +166,9 @@ fn layout_two(
     spacing: f64,
 ) -> Vec<Rect> {
     let both_wide = proportions[0] == Proportion::Wide && proportions[1] == Proportion::Wide;
-    let both_square =
-        proportions[0] == Proportion::Square && proportions[1] == Proportion::Square;
+    let both_square = proportions[0] == Proportion::Square && proportions[1] == Proportion::Square;
 
-    if both_wide
-        && average_ratio > 1.4 * max_size_ratio
-        && (ratios[1] - ratios[0]).abs() < 0.2
-    {
+    if both_wide && average_ratio > 1.4 * max_size_ratio && (ratios[1] - ratios[0]).abs() < 0.2 {
         layout_two_top_bottom(ratios, max_width, max_height, spacing)
     } else if both_wide || both_square {
         layout_two_left_right_equal(ratios, max_width, max_height, spacing)
@@ -251,8 +247,11 @@ fn layout_two_left_right(
     .round()
     .min(available_width - minimal_width);
     let first_width = max_width - second_width - spacing;
-    let height = max_height
-        .min((first_width / ratios[0]).min(second_width / ratios[1]).round());
+    let height = max_height.min(
+        (first_width / ratios[0])
+            .min(second_width / ratios[1])
+            .round(),
+    );
 
     vec![
         Rect {
@@ -299,10 +298,7 @@ fn layout_three_left_and_other(
     let second_height = first_height - third_height - spacing;
     let right_width = min_tile_width.max(
         ((max_width - spacing) / 2.0)
-            .min(
-                (third_height * ratios[2])
-                    .min(second_height * ratios[1]),
-            )
+            .min((third_height * ratios[2]).min(second_height * ratios[1]))
             .round(),
     );
     let left_width = (first_height * ratios[0])
@@ -342,8 +338,11 @@ fn layout_three_top_and_other(
         .min((max_height - spacing) * 0.66)
         .round();
     let second_width = ((max_width - spacing) / 2.0).round();
-    let second_height = (max_height - first_height - spacing)
-        .min((second_width / ratios[1]).min(second_width / ratios[2]).round());
+    let second_height = (max_height - first_height - spacing).min(
+        (second_width / ratios[1])
+            .min(second_width / ratios[2])
+            .round(),
+    );
     let third_width = first_width - second_width - spacing;
 
     vec![
@@ -446,8 +445,7 @@ fn layout_four_left_and_other(
     let w0 = (height * ratios[0])
         .min((max_width - spacing) * 0.6)
         .round();
-    let w = ((max_height - 2.0 * spacing)
-        / (1.0 / ratios[1] + 1.0 / ratios[2] + 1.0 / ratios[3]))
+    let w = ((max_height - 2.0 * spacing) / (1.0 / ratios[1] + 1.0 / ratios[2] + 1.0 / ratios[3]))
         .round();
     let h0 = (w / ratios[1]).round();
     let h1 = (w / ratios[2]).round();
@@ -544,7 +542,9 @@ fn layout_complex(
         for first in 1..n.saturating_sub(1) {
             for second in 1..n - first {
                 let third = n - first - second;
-                if first > COMPLEX_MAX_LINE_COUNT || second > middle_limit || third > COMPLEX_MAX_LINE_COUNT
+                if first > COMPLEX_MAX_LINE_COUNT
+                    || second > middle_limit
+                    || third > COMPLEX_MAX_LINE_COUNT
                 {
                     continue;
                 }
@@ -585,8 +585,8 @@ fn layout_complex(
     let mut optimal: Option<(&Attempt, f64)> = None;
     for attempt in &attempts {
         let line_count = attempt.line_counts.len();
-        let total_height = attempt.heights.iter().sum::<f64>()
-            + spacing * (line_count.saturating_sub(1) as f64);
+        let total_height =
+            attempt.heights.iter().sum::<f64>() + spacing * (line_count.saturating_sub(1) as f64);
         let min_line_height = attempt
             .heights
             .iter()
@@ -597,11 +597,7 @@ fn layout_complex(
         } else {
             1.0
         };
-        let increasing_penalty = if attempt
-            .line_counts
-            .windows(2)
-            .any(|pair| pair[0] > pair[1])
-        {
+        let increasing_penalty = if attempt.line_counts.windows(2).any(|pair| pair[0] > pair[1]) {
             1.5
         } else {
             1.0
@@ -654,9 +650,7 @@ fn fit_to_box(rects: &mut [Rect], max_width: f64, max_height: f64) {
         return;
     };
 
-    let factor = (max_width / width)
-        .min(max_height / height)
-        .min(1.0);
+    let factor = (max_width / width).min(max_height / height).min(1.0);
     if factor >= 1.0 {
         return;
     }

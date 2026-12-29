@@ -82,13 +82,16 @@ mod imp {
             self.max_height.set(DEFAULT_MAX_HEIGHT);
             obj.set_overflow(gtk::Overflow::Hidden);
 
-            self.picture.connect_notify_local(Some("paintable"), clone!(
-                #[weak]
-                obj,
-                move |_, _| {
-                    obj.notify("paintable");
-                }
-            ));
+            self.picture.connect_notify_local(
+                Some("paintable"),
+                clone!(
+                    #[weak]
+                    obj,
+                    move |_, _| {
+                        obj.notify("paintable");
+                    }
+                ),
+            );
         }
 
         fn dispose(&self) {

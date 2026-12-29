@@ -24,8 +24,10 @@ mod text;
 mod venue;
 mod voice;
 
-use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::OnceLock;
 
 use adw::prelude::*;

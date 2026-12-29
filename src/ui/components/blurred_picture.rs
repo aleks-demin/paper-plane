@@ -105,16 +105,12 @@ mod imp {
     }
 
     impl WidgetImpl for BlurredPicture {
-        fn measure(
-            &self,
-            orientation: gtk::Orientation,
-            _for_size: i32,
-        ) -> (i32, i32, i32, i32) {
+        fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let paintable = self.paintable.borrow();
             let natural = match orientation {
-                gtk::Orientation::Horizontal => {
-                    paintable.as_ref().map_or(0, gdk::Paintable::intrinsic_width)
-                }
+                gtk::Orientation::Horizontal => paintable
+                    .as_ref()
+                    .map_or(0, gdk::Paintable::intrinsic_width),
                 _ => paintable
                     .as_ref()
                     .map_or(0, gdk::Paintable::intrinsic_height),

@@ -514,43 +514,33 @@ impl DataStorageSettings {
         let initial_index = cache_size_limit_index(initial_value);
         let last_index = (CACHE_SIZE_LIMIT_OPTIONS.len() - 1) as f64;
 
-        let adjustment = gtk::Adjustment::new(
-            f64::from(initial_index),
-            0.0,
-            last_index,
-            1.0,
-            1.0,
-            0.0,
-        );
+        let adjustment =
+            gtk::Adjustment::new(f64::from(initial_index), 0.0, last_index, 1.0, 1.0, 0.0);
         imp.cache_limit_scale.set_adjustment(&adjustment);
         imp.cache_limit_scale.set_round_digits(0);
 
         for (index, value) in CACHE_SIZE_LIMIT_OPTIONS.iter().enumerate() {
             let label = cache_size_limit_label(*value);
-            imp.cache_limit_scale.add_mark(
-                index as f64,
-                gtk::PositionType::Bottom,
-                Some(&label),
-            );
+            imp.cache_limit_scale
+                .add_mark(index as f64, gtk::PositionType::Bottom, Some(&label));
         }
 
         imp.cache_limit_scale.set_value(f64::from(initial_index));
 
         let settings_for_scale = settings.clone();
 
-        imp.cache_limit_scale
-            .connect_value_changed(move |scale| {
-                let index = scale
-                    .value()
-                    .round()
-                    .clamp(0.0, (CACHE_SIZE_LIMIT_OPTIONS.len() - 1) as f64)
-                    as usize;
-                let bytes = CACHE_SIZE_LIMIT_OPTIONS[index];
+        imp.cache_limit_scale.connect_value_changed(move |scale| {
+            let index = scale
+                .value()
+                .round()
+                .clamp(0.0, (CACHE_SIZE_LIMIT_OPTIONS.len() - 1) as f64)
+                as usize;
+            let bytes = CACHE_SIZE_LIMIT_OPTIONS[index];
 
-                settings_for_scale
-                    .set_uint64("cache-size-limit", bytes)
-                    .unwrap();
-            });
+            settings_for_scale
+                .set_uint64("cache-size-limit", bytes)
+                .unwrap();
+        });
 
         settings.connect_changed(
             Some("cache-size-limit"),
@@ -804,7 +794,10 @@ impl DataStorageSettings {
         let slices: Vec<_> = distribution
             .into_iter()
             .map(|(category, fraction)| {
-                (fraction, storage_category_color(self, category, &style_manager))
+                (
+                    fraction,
+                    storage_category_color(self, category, &style_manager),
+                )
             })
             .collect();
 

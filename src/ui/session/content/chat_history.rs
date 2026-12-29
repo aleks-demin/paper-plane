@@ -654,7 +654,8 @@ impl ChatHistory {
     fn update_search_entry_ui(&self) {
         let imp = self.imp();
         let active = imp.search_active.get();
-        let loading = active && (imp.search_loading_results.get() || imp.search_loading_older.get());
+        let loading =
+            active && (imp.search_loading_results.get() || imp.search_loading_older.get());
         imp.search_loading_spinner.set_visible(loading);
         imp.search_clear_button
             .set_visible(active && !loading && !imp.search_entry.text().is_empty());
@@ -756,11 +757,12 @@ impl ChatHistory {
     fn update_search_navigation_ui(&self) {
         let imp = self.imp();
         if !imp.search_active.get() {
-            imp.title_stack.set_visible_child_name(if self.topic().is_some() {
-                "topic"
-            } else {
-                "chat"
-            });
+            imp.title_stack
+                .set_visible_child_name(if self.topic().is_some() {
+                    "topic"
+                } else {
+                    "chat"
+                });
             imp.search_button.set_visible(true);
             imp.menu_button.set_visible(true);
             imp.search_results_backdrop.set_visible(false);
@@ -1043,7 +1045,11 @@ impl ChatHistory {
             dialog.set_close_response("no");
             dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
 
-            if dialog.choose_future(Some(&self.parent_window().unwrap())).await == "yes" {
+            if dialog
+                .choose_future(Some(&self.parent_window().unwrap()))
+                .await
+                == "yes"
+            {
                 match tdlib::functions::leave_chat(chat.id(), chat.session_().client_().id()).await
                 {
                     Ok(_) => {
@@ -1405,10 +1411,7 @@ impl ChatHistory {
             "chat-history.reopen-topic",
             has_topic && can_manage && is_closed,
         );
-        self.action_set_enabled(
-            "chat-history.pin-topic",
-            has_topic && can_pin && !is_pinned,
-        );
+        self.action_set_enabled("chat-history.pin-topic", has_topic && can_pin && !is_pinned);
         self.action_set_enabled(
             "chat-history.unpin-topic",
             has_topic && can_pin && is_pinned,

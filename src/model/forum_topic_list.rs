@@ -186,8 +186,7 @@ impl ForumTopicList {
                     .into_iter()
                     .map(|td_topic| {
                         let topic_id = td_topic.info.forum_topic_id;
-                        if let Some(topic) =
-                            old_topics.iter().find(|topic| topic.id() == topic_id)
+                        if let Some(topic) = old_topics.iter().find(|topic| topic.id() == topic_id)
                         {
                             topic.update(td_topic);
                             topic.clone()

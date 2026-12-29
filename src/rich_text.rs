@@ -1,7 +1,8 @@
 use tdlib::enums::TextEntityType;
 use tdlib::types::FormattedText;
 
-use crate::utils::{escape, linkify};
+use crate::utils::escape;
+use crate::utils::linkify;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RichText {
@@ -881,11 +882,16 @@ fn percent_decode(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tdlib::types::TextEntity;
 
+    use super::*;
+
     fn entity(offset: i32, length: i32, r#type: TextEntityType) -> TextEntity {
-        TextEntity { offset, length, r#type }
+        TextEntity {
+            offset,
+            length,
+            r#type,
+        }
     }
 
     #[test]
@@ -984,9 +990,7 @@ mod tests {
         assert!(flat
             .markup
             .contains("<a href='papl://hashtag/%23rust'>#rust</a>"));
-        assert!(flat
-            .markup
-            .contains("<a href='papl://user/42'>Bob</a>"));
+        assert!(flat.markup.contains("<a href='papl://user/42'>Bob</a>"));
         assert_eq!(
             parse_internal_link("papl://mention/alice"),
             Some(InternalLink::Mention("alice".to_string()))
@@ -1054,8 +1058,14 @@ mod tests {
         };
         let flat = flatten(&parse(&formatted));
         assert_eq!(flat.emoji_spans.len(), 2);
-        assert_eq!(&flat.plain[flat.emoji_spans[0].start..flat.emoji_spans[0].end], "🙂");
-        assert_eq!(&flat.plain[flat.emoji_spans[1].start..flat.emoji_spans[1].end], "🎉");
+        assert_eq!(
+            &flat.plain[flat.emoji_spans[0].start..flat.emoji_spans[0].end],
+            "🙂"
+        );
+        assert_eq!(
+            &flat.plain[flat.emoji_spans[1].start..flat.emoji_spans[1].end],
+            "🎉"
+        );
         assert!(flat.markup.contains("&lt;&amp;&gt;"));
     }
 }

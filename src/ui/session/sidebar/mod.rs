@@ -609,10 +609,7 @@ impl Sidebar {
     fn page_in_stack(&self, tag: &str) -> bool {
         let stack = self.imp().navigation_view.navigation_stack();
         for position in 0..stack.n_items() {
-            if let Some(page) = stack
-                .item(position)
-                .and_downcast::<adw::NavigationPage>()
-            {
+            if let Some(page) = stack.item(position).and_downcast::<adw::NavigationPage>() {
                 if page.tag().as_deref() == Some(tag) {
                     return true;
                 }

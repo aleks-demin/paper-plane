@@ -44,11 +44,7 @@ mod imp {
     }
 
     impl WidgetImpl for AvatarImage {
-        fn measure(
-            &self,
-            _orientation: gtk::Orientation,
-            _for_size: i32,
-        ) -> (i32, i32, i32, i32) {
+        fn measure(&self, _orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let size = self.size.get().max(0);
             (size, size, -1, -1)
         }

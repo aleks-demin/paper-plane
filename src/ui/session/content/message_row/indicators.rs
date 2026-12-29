@@ -1,4 +1,6 @@
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::Cell;
+use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -248,7 +250,10 @@ impl MessageIndicators {
 
         self.invalidate_preferred_size();
         imp.message.set(None);
-        imp.message_signal_group.get().unwrap().set_target(None::<&model::Message>);
+        imp.message_signal_group
+            .get()
+            .unwrap()
+            .set_target(None::<&model::Message>);
         imp.interaction_info_signal_group
             .get()
             .unwrap()

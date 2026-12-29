@@ -474,9 +474,8 @@ impl MediaViewerPage {
                     self.copy_media_to(destination);
                 }
             }
-            FileStatus::Downloading(_)
-            | FileStatus::CanBeDownloaded
-            | FileStatus::Uploading(_) => {}
+            FileStatus::Downloading(_) | FileStatus::CanBeDownloaded | FileStatus::Uploading(_) => {
+            }
         }
     }
 
@@ -593,9 +592,7 @@ impl MediaViewerPage {
     fn save_to_destination(&self, destination: SaveDestination) {
         let imp = self.imp();
 
-        if imp.item.borrow().is_none()
-            || imp.pending_save.borrow().is_some()
-            || imp.is_saving.get()
+        if imp.item.borrow().is_none() || imp.pending_save.borrow().is_some() || imp.is_saving.get()
         {
             return;
         }
@@ -634,8 +631,7 @@ impl MediaViewerPage {
             self,
             async move {
                 let is_downloads = destination.is_downloads();
-                let result =
-                    save::save_file(&source_path, &file_name, destination).await;
+                let result = save::save_file(&source_path, &file_name, destination).await;
 
                 if page.imp().generation.get() == generation {
                     page.imp().is_saving.set(false);
@@ -676,4 +672,3 @@ impl MediaViewerPage {
             .unwrap_or_else(|| "media".to_string())
     }
 }
-

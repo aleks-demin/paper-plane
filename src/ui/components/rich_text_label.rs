@@ -328,12 +328,7 @@ impl RichTextLabel {
         {
             let (start, end, top, bottom) = if has_blocks {
                 let gutter = BLOCK_GUTTER + max_quote_depth as i32 * BLOCK_NESTED_GUTTER;
-                (
-                    gutter,
-                    gutter,
-                    BLOCK_VERTICAL_MARGIN,
-                    BLOCK_VERTICAL_MARGIN,
-                )
+                (gutter, gutter, BLOCK_VERTICAL_MARGIN, BLOCK_VERTICAL_MARGIN)
             } else {
                 (0, 0, 0, 0)
             };
@@ -389,8 +384,7 @@ impl RichTextLabel {
                 let metrics = label.pango_context().metrics(None, None);
                 let metrics_height = metrics.height().max(1);
                 let em_size = metrics_height;
-                let ascent = ((em_size as f64 * metrics.ascent() as f64)
-                    / metrics_height as f64)
+                let ascent = ((em_size as f64 * metrics.ascent() as f64) / metrics_height as f64)
                     .round() as i32;
 
                 for span in emojis.iter() {
@@ -403,8 +397,7 @@ impl RichTextLabel {
                         continue;
                     }
                     let logical_rect = pango::Rectangle::new(0, -ascent, em_size, em_size);
-                    let mut shape =
-                        pango::AttrShape::new(&logical_rect, &logical_rect);
+                    let mut shape = pango::AttrShape::new(&logical_rect, &logical_rect);
                     shape.set_start_index(start as u32);
                     shape.set_end_index(end as u32);
                     attrs.insert(shape);
@@ -759,11 +752,7 @@ impl RichTextLabel {
         });
     }
 
-    fn snapshot_spoilers(
-        &self,
-        snapshot: &gtk::Snapshot,
-        draw_content: impl Fn(&gtk::Snapshot),
-    ) {
+    fn snapshot_spoilers(&self, snapshot: &gtk::Snapshot, draw_content: impl Fn(&gtk::Snapshot)) {
         let imp = self.imp();
         let spans = imp.spans.borrow();
         if spans
@@ -820,10 +809,7 @@ impl RichTextLabel {
 
                 // Skip characters that are clipped away, for instance by
                 // ellipsizing in single-line previews.
-                if x + width <= 0.0
-                    || x >= widget_width
-                    || y + height <= 0.0
-                    || y >= widget_height
+                if x + width <= 0.0 || x >= widget_width || y + height <= 0.0 || y >= widget_height
                 {
                     continue;
                 }
@@ -968,7 +954,10 @@ impl RichTextLabel {
 fn layout_origin(label: &gtk::Label, outer: &gtk::Widget) -> (f64, f64) {
     let (offset_x, offset_y) = label.layout_offsets();
     if let Some(bounds) = label.compute_bounds(outer) {
-        (bounds.x() as f64 + offset_x as f64, bounds.y() as f64 + offset_y as f64)
+        (
+            bounds.x() as f64 + offset_x as f64,
+            bounds.y() as f64 + offset_y as f64,
+        )
     } else {
         (offset_x as f64, offset_y as f64)
     }

@@ -67,12 +67,7 @@ mod imp {
         }
 
         #[template_callback]
-        fn on_button_3_pressed(
-            gesture: &gtk::GestureClick,
-            _n_press: i32,
-            _x: f64,
-            _y: f64,
-        ) {
+        fn on_button_3_pressed(gesture: &gtk::GestureClick, _n_press: i32, _x: f64, _y: f64) {
             gesture.set_state(gtk::EventSequenceState::Claimed);
         }
 

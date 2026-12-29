@@ -10,7 +10,8 @@ use glib::subclass::Signal;
 use gtk::glib;
 use gtk::CompositeTemplate;
 
-use super::{folder_icon_name, FOLDER_ICON_NAMES};
+use super::folder_icon_name;
+use super::FOLDER_ICON_NAMES;
 
 mod imp {
     use super::*;

@@ -81,9 +81,11 @@ mod imp {
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
-                vec![glib::ParamSpecBoxed::builder::<model::BoxedRichText>("rich-text")
-                    .write_only()
-                    .build()]
+                vec![
+                    glib::ParamSpecBoxed::builder::<model::BoxedRichText>("rich-text")
+                        .write_only()
+                        .build(),
+                ]
             })
         }
 
@@ -249,12 +251,7 @@ impl MessageBubble {
 
         self.set_type_class(None);
         self.set_sponsored_accent_class(None);
-        for class in [
-            "outgoing",
-            "with-reply",
-            "with-label",
-            "live-location",
-        ] {
+        for class in ["outgoing", "with-reply", "with-label", "live-location"] {
             self.remove_css_class(class);
         }
 
@@ -391,11 +388,8 @@ impl MessageBubble {
             // Show sender label, if needed
             if let Some(maybe_id) = show_sender {
                 let sender_name_expression = message.sender_display_name_expression();
-                let sender_binding = sender_name_expression.bind(
-                    &*imp.sender_label,
-                    "label",
-                    glib::Object::NONE,
-                );
+                let sender_binding =
+                    sender_name_expression.bind(&*imp.sender_label, "label", glib::Object::NONE);
                 imp.sender_binding.replace(Some(sender_binding));
 
                 self.update_sender_color(maybe_id);

@@ -222,8 +222,7 @@ impl Sticker {
                 #[weak(rename_to = obj)]
                 self,
                 async move {
-                    obj.load_sticker(path, file.id(), generation, binding)
-                        .await;
+                    obj.load_sticker(path, file.id(), generation, binding).await;
                 }
             ));
         } else {

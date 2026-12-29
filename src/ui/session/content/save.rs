@@ -102,10 +102,7 @@ async fn copy_file(
 ///
 /// Unlike `g_file_copy()`, this writes through the destination file instead
 /// of replacing it, which works with files created by the document portal.
-async fn copy_file_contents(
-    source_path: &str,
-    destination: &gio::File,
-) -> Result<(), glib::Error> {
+async fn copy_file_contents(source_path: &str, destination: &gio::File) -> Result<(), glib::Error> {
     let source = gio::File::for_path(source_path);
     let source_stream = source.read_future(glib::Priority::DEFAULT).await?;
     let destination_stream = destination

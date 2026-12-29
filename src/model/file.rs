@@ -6,7 +6,6 @@ use glib::Properties;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-
 use FileStatus::*;
 
 /// The state of a file as far as downloading and uploading are concerned.

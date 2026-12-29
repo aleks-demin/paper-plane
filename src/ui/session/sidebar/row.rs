@@ -148,11 +148,9 @@ mod imp {
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
-                vec![
-                    glib::ParamSpecObject::builder::<glib::Object>("item")
-                        .explicit_notify()
-                        .build(),
-                ]
+                vec![glib::ParamSpecObject::builder::<glib::Object>("item")
+                    .explicit_notify()
+                    .build()]
             })
         }
 
@@ -655,10 +653,7 @@ impl Row {
             let parent = self
                 .root()
                 .and_then(|root| root.downcast::<gtk::Window>().ok());
-            crate::ui::session::content::forum_topics::show_edit_dialog(
-                parent.as_ref(),
-                &topic,
-            );
+            crate::ui::session::content::forum_topics::show_edit_dialog(parent.as_ref(), &topic);
         }
     }
 
@@ -702,17 +697,12 @@ impl Row {
             } else {
                 chat.last_message()
                     .filter(model::Message::is_outgoing)
-                    .map(|message| {
-                        (
-                            message,
-                            chat.last_read_outbox_message_id(),
-                        )
-                    })
+                    .map(|message| (message, chat.last_read_outbox_message_id()))
             }
         } else if let Some(topic) = self.topic() {
-            topic.last_message().map(|message| {
-                (message, topic.last_read_outbox_message_id())
-            })
+            topic
+                .last_message()
+                .map(|message| (message, topic.last_read_outbox_message_id()))
         } else {
             None
         };
@@ -820,9 +810,7 @@ impl Row {
         } else if let Some(topic) = self.topic() {
             if topic.draft_message().is_some() {
                 minithumbnail.set_visible(false);
-            } else if let Some(texture) =
-                topic.last_message().and_then(message_thumbnail_texture)
-            {
+            } else if let Some(texture) = topic.last_message().and_then(message_thumbnail_texture) {
                 minithumbnail.set_paintable(Some(texture.upcast()));
                 minithumbnail.set_visible(true);
             } else {
@@ -862,9 +850,7 @@ impl Row {
                 label.set_plain_text(None);
             }
         } else if let Some(topic) = self.topic() {
-            if let Some(draft_message) =
-                topic.draft_message().map(|d| draft_message_text(d.0))
-            {
+            if let Some(draft_message) = topic.draft_message().map(|d| draft_message_text(d.0)) {
                 label.set_preview(&draft_message);
                 label.add_label_class("dim-label");
                 label.remove_label_class("accent");
@@ -917,32 +903,29 @@ impl Row {
     fn update_unread_count_style(&self) {
         let imp = self.imp();
 
-        let (notification_settings, scope_notification_settings) =
-            if let Some(chat) = self.chat() {
-                let scope = match chat.chat_type() {
-                    model::ChatType::Private(_) | model::ChatType::Secret(_) => {
-                        chat.session_().private_chats_notification_settings()
-                    }
-                    model::ChatType::Supergroup(supergroup) if supergroup.is_channel() => {
-                        chat.session_().channel_chats_notification_settings()
-                    }
-                    _ => chat.session_().group_chats_notification_settings(),
-                };
-                (chat.notification_settings(), scope)
-            } else if let Some(topic) = self.topic() {
-                let scope = topic
-                    .chat()
-                    .map(|chat| chat.session_().group_chats_notification_settings())
-                    .unwrap_or_default();
-                (topic.notification_settings(), scope)
-            } else {
-                return;
+        let (notification_settings, scope_notification_settings) = if let Some(chat) = self.chat() {
+            let scope = match chat.chat_type() {
+                model::ChatType::Private(_) | model::ChatType::Secret(_) => {
+                    chat.session_().private_chats_notification_settings()
+                }
+                model::ChatType::Supergroup(supergroup) if supergroup.is_channel() => {
+                    chat.session_().channel_chats_notification_settings()
+                }
+                _ => chat.session_().group_chats_notification_settings(),
             };
+            (chat.notification_settings(), scope)
+        } else if let Some(topic) = self.topic() {
+            let scope = topic
+                .chat()
+                .map(|chat| chat.session_().group_chats_notification_settings())
+                .unwrap_or_default();
+            (topic.notification_settings(), scope)
+        } else {
+            return;
+        };
 
         let css_class = if notification_settings.0.use_default_mute_for {
-            if scope_notification_settings.0.mute_for > 0
-                || notification_settings.0.mute_for > 0
-            {
+            if scope_notification_settings.0.mute_for > 0 || notification_settings.0.mute_for > 0 {
                 "unread-count-muted"
             } else {
                 "unread-count-unmuted"

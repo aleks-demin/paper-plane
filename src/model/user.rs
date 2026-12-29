@@ -191,12 +191,7 @@ impl User {
     }
 
     pub(crate) fn update_full_info(&self, user_full_info: tdlib::types::UserFullInfo) {
-        self.update_bio(
-            user_full_info
-                .bio
-                .map(|bio| bio.text)
-                .unwrap_or_default(),
-        );
+        self.update_bio(user_full_info.bio.map(|bio| bio.text).unwrap_or_default());
 
         if let Some(birthdate) = user_full_info.birthdate {
             self.update_birthdate(birthdate.day, birthdate.month, birthdate.year);

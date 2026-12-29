@@ -2,7 +2,9 @@ use gtk::glib;
 use gtk::prelude::*;
 
 /// A type-specific widget hosted inside the shared message bubble's body stack.
-pub(crate) trait MessageBodyExt: glib::object::IsClass + IsA<glib::Object> + IsA<gtk::Widget> {
+pub(crate) trait MessageBodyExt:
+    glib::object::IsClass + IsA<glib::Object> + IsA<gtk::Widget>
+{
     type Message: IsA<glib::Object>;
 
     fn new() -> Self

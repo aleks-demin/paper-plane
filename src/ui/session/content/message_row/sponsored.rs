@@ -325,7 +325,8 @@ impl MessageSponsored {
         let index = accent_color_id.unsigned_abs() as usize % SPONSORED_ACCENT_CLASSES.len();
         let class = SPONSORED_ACCENT_CLASSES[index];
 
-        self.message_bubble().set_sponsored_accent_class(Some(class));
+        self.message_bubble()
+            .set_sponsored_accent_class(Some(class));
         imp.action_button.add_css_class(class);
         imp.sponsored_accent_class.replace(Some(class.into()));
     }
