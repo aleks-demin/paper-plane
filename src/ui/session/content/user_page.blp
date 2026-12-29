@@ -1,0 +1,67 @@
+using Gtk 4.0;
+using Adw 1;
+
+
+template $PaplUserPage : Adw.Bin {
+  child: Adw.ToastOverlay toast_overlay {
+    child: Adw.ToolbarView {
+      [top]
+      Adw.HeaderBar {
+        show-start-title-buttons: false;
+
+        [start]
+        Button back_button {
+          icon-name: "go-previous-symbolic";
+          tooltip-text: _("Go Back");
+          clicked => $on_back_clicked() swapped;
+        }
+
+        title-widget: Label title_label {
+          label: _("Profile");
+        };
+      }
+
+      content: ScrolledWindow scrolled_window {
+        hscrollbar-policy: never;
+        vexpand: true;
+
+        child: Adw.Clamp {
+          maximum-size: 600;
+          tightening-threshold: 600;
+
+          child: Box {
+            styles ["main-page"]
+            orientation: vertical;
+
+            $PaplAvatar avatar {
+              size: 128;
+            }
+
+            Label name_label {
+              styles ["title-1"]
+              wrap: true;
+              justify: center;
+            }
+
+            Inscription subtitle_label {
+              text-overflow: ellipsize_middle;
+              xalign: 0.5;
+            }
+
+            Button start_chat_button {
+              label: _("Start Chat");
+              styles ["pill", "suggested-action"]
+              halign: center;
+              margin-top: 6;
+            }
+
+            ListBox info_list {
+              styles ["boxed-list"]
+              selection-mode: none;
+            }
+          };
+        };
+      };
+    };
+  };
+}

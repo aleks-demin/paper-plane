@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
+use glib::clone;
 use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
@@ -8,6 +9,7 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
+use crate::rich_text;
 use crate::rich_text::RichText;
 use crate::ui;
 
@@ -92,6 +94,15 @@ mod imp {
             label.set_xalign(0.0);
             label.set_yalign(0.0);
             self.label.set_interactive(true);
+
+            let obj = self.obj();
+            label.connect_activate_link(clone!(
+                #[weak]
+                obj,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, uri| obj.activate_link(uri)
+            ));
         }
 
         fn dispose(&self) {
@@ -253,6 +264,48 @@ impl MessageCaption {
         if old != *imp.indicators.borrow() {
             self.update_label();
             self.notify("indicators");
+        }
+    }
+
+    fn activate_link(&self, uri: &str) -> glib::Propagation {
+        if let Some(link) = rich_text::parse_internal_link(uri) {
+            match link {
+                rich_text::InternalLink::Mention(username) => {
+                    if let Some(session) = self
+                        .ancestor(ui::Session::static_type())
+                        .and_downcast::<ui::Session>()
+                    {
+                        session.show_user_by_username(&username);
+                    }
+                }
+                rich_text::InternalLink::User(user_id) => {
+                    if let Some(session) = self
+                        .ancestor(ui::Session::static_type())
+                        .and_downcast::<ui::Session>()
+                    {
+                        session.show_user_by_id(user_id);
+                    }
+                }
+                rich_text::InternalLink::Hashtag(hashtag) => {
+                    if let Some(chat_history) = self
+                        .ancestor(ui::ChatHistory::static_type())
+                        .and_downcast::<ui::ChatHistory>()
+                    {
+                        chat_history.search_for(&hashtag);
+                    }
+                }
+            }
+            return glib::Propagation::Stop;
+        }
+
+        if let Some(chat_history) = self
+            .ancestor(ui::ChatHistory::static_type())
+            .and_downcast::<ui::ChatHistory>()
+        {
+            chat_history.open_telegram_link(uri);
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
         }
     }
 }

@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
+use gettextrs::gettext;
 use glib::clone;
 use gtk::gdk;
 use gtk::glib;
@@ -57,6 +58,7 @@ pub(crate) use self::content::ReactionsChooser;
 pub(crate) use self::content::SendMediaItem;
 pub(crate) use self::content::SendMediaKind;
 pub(crate) use self::content::SendMediaWindow;
+pub(crate) use self::content::UserPage;
 pub(crate) use self::content::ViewerEntry;
 pub(crate) use self::content::ViewerItem;
 use self::playback_manager::PlaybackManager;
@@ -85,6 +87,7 @@ pub(crate) use self::sidebar::Settings as SidebarSettings;
 
 use crate::model;
 use crate::types::ChatId;
+use crate::types::UserId;
 use crate::ui;
 use crate::utils;
 
@@ -209,6 +212,15 @@ mod imp {
                 }
             ));
 
+            self.sidebar.connect_chat_activated(clone!(
+                #[weak]
+                obj,
+                move |_, _| {
+                    obj.imp().split_view.set_show_content(true);
+                    obj.imp().content.hide_user_page();
+                }
+            ));
+
             self.sidebar.connect_settings_page_requested(clone!(
                 #[weak]
                 obj,
@@ -303,6 +315,7 @@ impl Session {
     }
 
     pub(crate) fn select_chat(&self, id: ChatId) {
+        self.imp().content.hide_user_page();
         match self.model().unwrap().try_chat(id) {
             Some(chat) => self.imp().sidebar.set_selected_chat(Some(&chat)),
             None => utils::spawn(clone!(
@@ -325,6 +338,112 @@ impl Session {
                 }
             )),
         }
+    }
+
+    /// Shows the profile page of the given user in the content pane.
+    pub(crate) fn show_user_page(&self, user: &model::User) {
+        let imp = self.imp();
+        imp.split_view.set_show_content(true);
+        imp.content.show_user_page(user);
+    }
+
+    /// Shows the profile page of the user with the given id, fetching the
+    /// user first if necessary.
+    pub(crate) fn show_user_by_id(&self, user_id: UserId) {
+        let Some(session) = self.model() else {
+            return;
+        };
+        if let Some(user) = session.try_user(user_id) {
+            self.show_user_page(&user);
+            return;
+        }
+
+        let client_id = session.client_().id();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                match tdlib::functions::get_user(user_id, client_id).await {
+                    Ok(tdlib::enums::User::User(td_user)) => {
+                        let Some(session) = obj.model() else {
+                            return;
+                        };
+                        let user = session.upsert_user(td_user);
+                        obj.show_user_page(&user);
+                    }
+                    Err(e) => {
+                        log::debug!("Failed to get user {user_id}: {e:?}");
+                        utils::show_toast(&obj, gettext("Couldn't open this user"));
+                    }
+                }
+            }
+        ));
+    }
+
+    /// Resolves a username and shows the corresponding user profile, or opens
+    /// the public chat if the username belongs to a group or channel.
+    pub(crate) fn show_user_by_username(&self, username: &str) {
+        let Some(session) = self.model() else {
+            return;
+        };
+        let username = username.trim_start_matches('@').to_string();
+        if username.is_empty() {
+            return;
+        }
+
+        let client_id = session.client_().id();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let username_for_log = username.clone();
+                match tdlib::functions::search_public_chat(username, client_id).await {
+                    Ok(tdlib::enums::Chat::Chat(chat)) => match chat.r#type {
+                        tdlib::enums::ChatType::Private(data) => {
+                            obj.show_user_by_id(data.user_id);
+                        }
+                        _ => {
+                            let Some(session) = obj.model() else {
+                                return;
+                            };
+                            if session.try_chat(chat.id).is_none() {
+                                if let Err(e) =
+                                    tdlib::functions::get_chat(chat.id, client_id).await
+                                {
+                                    log::debug!(
+                                        "Failed to download chat {} for username {}: {e:?}",
+                                        chat.id,
+                                        username_for_log
+                                    );
+                                    utils::show_toast(&obj, gettext("Couldn't open this chat"));
+                                    return;
+                                }
+
+                                for _ in 0..20 {
+                                    if session.try_chat(chat.id).is_some() {
+                                        break;
+                                    }
+                                    glib::timeout_future(std::time::Duration::from_millis(50))
+                                        .await;
+                                }
+                            }
+
+                            if session.try_chat(chat.id).is_some() {
+                                obj.select_chat(chat.id);
+                            } else {
+                                utils::show_toast(&obj, gettext("Couldn't open this chat"));
+                            }
+                        }
+                    },
+                    Err(e) => {
+                        log::debug!(
+                            "Failed to resolve username {username_for_log}: {e:?}"
+                        );
+                        utils::show_toast(&obj, gettext("Couldn't open this user"));
+                    }
+                }
+            }
+        ));
     }
 
     /// Unselects the currently selected chat, if there is one.

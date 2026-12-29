@@ -32,6 +32,7 @@
     <file compressed="true" preprocess="xml-stripblanks">session/content/chat_action_bar.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/chat_history.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/chat_info_window.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/user_page.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/chat_search/mod.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/chat_search/row.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/event_row.ui</file>

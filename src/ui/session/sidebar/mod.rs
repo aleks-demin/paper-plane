@@ -270,6 +270,9 @@ mod imp {
                     Signal::builder("contact-activated")
                         .param_types([i64::static_type()])
                         .build(),
+                    Signal::builder("chat-activated")
+                        .param_types([model::Chat::static_type()])
+                        .build(),
                     Signal::builder("settings-page-requested")
                         .param_types([glib::GString::static_type()])
                         .build(),
@@ -512,6 +515,18 @@ impl Sidebar {
         })
     }
 
+    pub(crate) fn connect_chat_activated<F: Fn(&Self, model::Chat) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("chat-activated", true, move |values| {
+            let obj = values[0].get().unwrap();
+            let chat = values[1].get().unwrap();
+            f(obj, chat);
+            None
+        })
+    }
+
     pub(crate) fn connect_settings_page_requested<F: Fn(&Self, &str) + 'static>(
         &self,
         f: F,
@@ -700,6 +715,7 @@ impl Sidebar {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, chat| {
+                    obj.emit_by_name::<()>("chat-activated", &[&chat]);
                     if chat.is_forum() && chat.shows_topics() {
                         obj.update_forum_topics_page();
                     }

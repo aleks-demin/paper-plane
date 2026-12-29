@@ -767,6 +767,19 @@ window.chat-info .main-page > list {
   margin-top: 12px;
 }
 
+userpage .main-page {
+  margin: 12px;
+  border-spacing: 6px;
+}
+
+userpage .main-page > avatar {
+  margin-bottom: 6px;
+}
+
+userpage .main-page > list {
+  margin-top: 12px;
+}
+
 .small-pill {
   border-radius: 18px;
 }

@@ -80,6 +80,7 @@ pub(crate) use self::session::SendMediaItem;
 pub(crate) use self::session::SendMediaKind;
 pub(crate) use self::session::SendMediaWindow;
 pub(crate) use self::session::Session;
+pub(crate) use self::session::UserPage;
 pub(crate) use self::session::Sidebar;
 pub(crate) use self::session::SidebarAppearanceSettings;
 pub(crate) use self::session::SidebarAvatar;
@@ -188,6 +189,7 @@ pub(crate) fn init() {
     Sticker::static_type();
     StorageCategoryDot::static_type();
     StorageDonut::static_type();
+    UserPage::static_type();
     Waveform::static_type();
     Window::static_type();
 }

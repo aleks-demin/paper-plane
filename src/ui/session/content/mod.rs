@@ -10,6 +10,7 @@ mod media_viewer_page;
 mod message_row;
 mod save;
 mod send_media_window;
+mod user_page;
 
 use std::cell::Cell;
 use std::cell::OnceCell;
@@ -60,7 +61,9 @@ pub(crate) use self::message_row::Row as MessageRow;
 pub(crate) use self::send_media_window::SendMediaItem;
 pub(crate) use self::send_media_window::SendMediaKind;
 pub(crate) use self::send_media_window::SendMediaWindow;
+pub(crate) use self::user_page::UserPage;
 use crate::model;
+use crate::ui;
 use crate::ui::SidebarAppearanceSettings as AppearanceSettings;
 use crate::ui::SidebarDataStorageSettings as DataStorageSettings;
 use crate::ui::SidebarGeneralSettings as GeneralSettings;
@@ -90,6 +93,8 @@ mod imp {
         #[template_child]
         pub(super) profile_save_button: TemplateChild<gtk::Button>,
         pub(super) showing_profile: Cell<bool>,
+        pub(super) showing_user_page: Cell<bool>,
+        pub(super) user_page: OnceCell<ui::UserPage>,
         pub(super) profile_settings: OnceCell<ProfileSettings>,
         pub(super) general_settings: OnceCell<GeneralSettings>,
         pub(super) appearance_settings: OnceCell<AppearanceSettings>,
@@ -264,8 +269,37 @@ impl Content {
         self.imp().chat_history.set_chat_open(open);
     }
 
+    pub(crate) fn show_user_page(&self, user: &model::User) {
+        let imp = self.imp();
+        imp.showing_profile.set(false);
+        imp.profile_save_button.set_visible(false);
+
+        let weak = self.downgrade();
+        let user_page = imp.user_page.get_or_init(|| {
+            let user_page = ui::UserPage::new();
+            user_page.connect_back_requested(move |_| {
+                if let Some(content) = weak.upgrade() {
+                    content.hide_user_page();
+                }
+            });
+            imp.stack.add_named(&user_page, Some("user"));
+            user_page
+        });
+
+        imp.showing_user_page.set(true);
+        user_page.set_user(Some(user));
+        imp.stack.set_visible_child(user_page);
+    }
+
+    pub(crate) fn hide_user_page(&self) {
+        if self.imp().showing_user_page.replace(false) {
+            self.route_chat_view();
+        }
+    }
+
     pub(crate) fn show_profile_settings(&self, session: &model::ClientStateSession) {
         let imp = self.imp();
+        imp.showing_user_page.set(false);
         let weak = self.downgrade();
         let settings = imp.profile_settings.get_or_init(|| {
             let settings = ProfileSettings::new(session);
@@ -294,6 +328,7 @@ impl Content {
     fn hide_profile_save_button(&self) {
         let imp = self.imp();
         imp.showing_profile.set(false);
+        imp.showing_user_page.set(false);
         imp.profile_save_button.set_visible(false);
     }
 
@@ -380,6 +415,7 @@ impl Content {
 
     fn route_chat_view(&self) {
         let imp = self.imp();
+        imp.showing_user_page.set(false);
         let Some(chat) = self.chat() else {
             imp.stack.set_visible_child(&*imp.unselected_chat_view);
             return;
@@ -397,6 +433,9 @@ impl Content {
 
     fn set_chat(&self, chat: Option<&model::Chat>) {
         if self.chat().as_ref() == chat {
+            if self.imp().showing_user_page.get() {
+                self.hide_user_page();
+            }
             return;
         }
 

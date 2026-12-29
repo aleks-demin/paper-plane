@@ -563,6 +563,9 @@ impl Row {
                     avatar.set_custom_text(None);
                     avatar.set_item(Some(avatar_item));
                 }
+
+                let clickable_user = avatar.item().as_ref().and_then(item_user).is_some();
+                avatar.set_cursor_from_name(clickable_user.then_some("pointer"));
             } else {
                 if let Some(avatar) = imp.avatar.borrow().as_ref() {
                     avatar.unparent();
@@ -663,11 +666,44 @@ impl Row {
         avatar.set_size(AVATAR_SIZE);
         avatar.set_valign(gtk::Align::End);
 
+        let gesture = gtk::GestureClick::builder().button(1).build();
+        gesture.connect_released(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, n_press, _, _| {
+                if n_press == 1 {
+                    obj.open_avatar_user();
+                }
+            }
+        ));
+        avatar.add_controller(gesture);
+
         // Insert at the beginning
         avatar.insert_after(self, gtk::Widget::NONE);
 
         imp.avatar.replace(Some(avatar.clone()));
         avatar
+    }
+
+    fn open_avatar_user(&self) {
+        let Some(user) = self
+            .imp()
+            .avatar
+            .borrow()
+            .as_ref()
+            .and_then(|avatar| avatar.item())
+            .as_ref()
+            .and_then(item_user)
+        else {
+            return;
+        };
+        let Some(session) = self
+            .ancestor(ui::Session::static_type())
+            .and_downcast::<ui::Session>()
+        else {
+            return;
+        };
+        session.show_user_page(&user);
     }
 
     fn copy_sponsored_info(&self, text: &str) {
@@ -1094,8 +1130,19 @@ impl Row {
         if let Some(avatar) = imp.avatar.borrow().as_ref() {
             avatar.set_item(None);
             avatar.set_custom_text(None);
+            avatar.set_cursor_from_name(None);
         }
     }
+}
+
+fn item_user(item: &glib::Object) -> Option<model::User> {
+    if let Some(user) = item.downcast_ref::<model::User>() {
+        return Some(user.clone());
+    }
+    if let Some(chat) = item.downcast_ref::<model::Chat>() {
+        return chat.chat_type().user();
+    }
+    None
 }
 
 fn create_body(kind: ContentKind) -> gtk::Widget {

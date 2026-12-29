@@ -135,6 +135,8 @@ src/ui/session/content/mod.blp
 src/ui/session/content/mod.rs
 src/ui/session/content/send_media_window.blp
 src/ui/session/content/send_media_window.rs
+src/ui/session/content/user_page.blp
+src/ui/session/content/user_page.rs
 src/ui/session/mod.blp
 src/ui/session/mod.rs
 src/ui/session/sidebar/appearance_settings.blp

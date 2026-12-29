@@ -266,6 +266,11 @@ impl ClientStateSession {
             .expect("Failed to get expected model::Chat")
     }
 
+    /// Returns the `model::User` of the specified id, if present.
+    pub(crate) fn try_user(&self, id: UserId) -> Option<model::User> {
+        self.imp().users.borrow().get(&id).cloned()
+    }
+
     pub(crate) fn upsert_user(&self, td_user: tdlib::types::User) -> model::User {
         let mut users = self.imp().users.borrow_mut();
 
@@ -662,8 +667,8 @@ impl ClientStateSession {
                 self.upsert_user(data.user);
             }
             UserFullInfo(data) => {
-                if data.user_id == self.me_().id() {
-                    self.me_().update_full_info(data.user_full_info);
+                if let Some(user) = self.try_user(data.user_id) {
+                    user.update_full_info(data.user_full_info);
                 }
             }
             UserStatus(data) => {

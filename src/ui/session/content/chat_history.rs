@@ -571,6 +571,16 @@ impl ChatHistory {
     }
 
     pub(crate) fn begin_search(&self) {
+        self.open_search(None);
+    }
+
+    /// Activates the in-chat search and searches for the given query, e.g. a
+    /// hashtag clicked in a message.
+    pub(crate) fn search_for(&self, query: &str) {
+        self.open_search(Some(query));
+    }
+
+    fn open_search(&self, query: Option<&str>) {
         let Some(chat) = self.chat() else {
             return;
         };
@@ -580,19 +590,26 @@ impl ChatHistory {
 
         let imp = self.imp();
         if imp.search_active.get() {
-            let query = imp.search_entry.text().to_string();
-            imp.search_results.start_query(&query);
+            if let Some(query) = query {
+                imp.search_entry.set_text(query);
+                self.cancel_search_debounce();
+                self.on_search_changed();
+            } else {
+                let query = imp.search_entry.text().to_string();
+                imp.search_results.start_query(&query);
+            }
             self.show_search_results();
             imp.search_entry.grab_focus();
             return;
         }
 
+        let query = query.unwrap_or_default();
         imp.search_active.set(true);
         imp.search_results.set_channel(&chat, self.topic().as_ref());
         self.clear_search_navigation();
-        imp.search_entry.set_text("");
+        imp.search_entry.set_text(query);
         self.cancel_search_debounce();
-        imp.search_results.start_query("");
+        imp.search_results.start_query(query);
         self.update_search_navigation_ui();
         imp.search_entry.grab_focus();
     }
@@ -997,9 +1014,21 @@ impl ChatHistory {
     }
 
     fn open_info_dialog(&self) {
-        if let Some(chat) = self.chat() {
-            ui::ChatInfoWindow::new(&self.parent_window(), &chat).present();
+        let Some(chat) = self.chat() else {
+            return;
+        };
+
+        if let Some(user) = chat.chat_type().user() {
+            if let Some(session) = self
+                .ancestor(ui::Session::static_type())
+                .and_downcast::<ui::Session>()
+            {
+                session.show_user_page(&user);
+            }
+            return;
         }
+
+        ui::ChatInfoWindow::new(&self.parent_window(), &chat).present();
     }
 
     async fn show_leave_chat_dialog(&self) {

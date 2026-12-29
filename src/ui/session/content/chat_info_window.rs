@@ -13,7 +13,6 @@ use gtk::CompositeTemplate;
 use crate::expressions;
 use crate::i18n::ngettext_f;
 use crate::model;
-use crate::strings;
 use crate::utils;
 
 mod imp {
@@ -131,52 +130,14 @@ impl ChatInfoWindow {
         );
 
         match self.chat().unwrap().chat_type() {
-            model::ChatType::Private(user) => {
-                self.setup_user_info(&user);
-            }
+            model::ChatType::Private(_) | model::ChatType::Secret(_) => {}
             model::ChatType::BasicGroup(basic_group) => {
                 self.setup_basic_group_info(&basic_group);
             }
             model::ChatType::Supergroup(supergroup) => {
                 self.setup_supergroup_info(&supergroup);
             }
-            model::ChatType::Secret(secret) => {
-                self.setup_user_info(&secret.user_());
-            }
         }
-    }
-
-    fn setup_user_info(&self, user: &model::User) {
-        let imp = self.imp();
-
-        // Online status or bot label
-        if let tdlib::enums::UserType::Bot(_) = user.user_type().0 {
-            imp.subtitle_label.set_text(Some(&gettext("bot")));
-        } else {
-            model::User::this_expression("status")
-                .chain_closure::<String>(closure!(
-                    |_: glib::Object, status: model::BoxedUserStatus| {
-                        strings::user_status(&status.0)
-                    }
-                ))
-                .bind(&*imp.subtitle_label, "text", Some(user));
-        }
-
-        // Phone number
-        if !user.phone_number().is_empty() {
-            let row = new_property_row(&gettext("Mobile"), &format!("+{}", user.phone_number()));
-            self.make_row_copyable(&row);
-            imp.info_list.append(&row);
-        }
-
-        // Username
-        if !user.username().is_empty() {
-            let row = new_property_row(&gettext("Username"), &format!("@{}", user.username()));
-            self.make_row_copyable(&row);
-            imp.info_list.append(&row);
-        }
-
-        self.update_info_list_visibility();
     }
 
     fn setup_basic_group_info(&self, basic_group: &model::BasicGroup) {

@@ -5,6 +5,7 @@ use std::hash::Hasher;
 use std::sync::OnceLock;
 
 use adw::prelude::*;
+use glib::clone;
 use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
@@ -33,6 +34,7 @@ mod imp {
     pub(crate) struct MessageBubble {
         pub(super) sender_color_class: RefCell<Option<String>>,
         pub(super) sender_binding: RefCell<Option<gtk::ExpressionWatch>>,
+        pub(super) sender_user: RefCell<Option<model::User>>,
         pub(super) message_reply: RefCell<Option<ui::MessageReply>>,
         pub(super) type_class: RefCell<Option<String>>,
         pub(super) caption_classes: RefCell<Vec<String>>,
@@ -99,6 +101,34 @@ mod imp {
 
             self.message_caption
                 .set_indicators(Some(self.indicators.clone()));
+
+            let obj = self.obj();
+            let gesture = gtk::GestureClick::builder()
+                .button(1)
+                .propagation_phase(gtk::PropagationPhase::Capture)
+                .build();
+            gesture.connect_pressed(clone!(
+                #[weak]
+                obj,
+                move |gesture, _, _, _| {
+                    if obj.imp().sender_user.borrow().is_some() {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                    }
+                }
+            ));
+            gesture.connect_released(clone!(
+                #[weak]
+                obj,
+                move |_, n_press, _, _| {
+                    if n_press == 1 {
+                        let user = obj.imp().sender_user.borrow().clone();
+                        if let Some(user) = user {
+                            obj.open_user(&user);
+                        }
+                    }
+                }
+            ));
+            self.sender_label.add_controller(gesture);
         }
 
         fn dispose(&self) {
@@ -194,6 +224,8 @@ impl MessageBubble {
         if let Some(class) = imp.sender_color_class.take() {
             imp.sender_label.remove_css_class(&class);
         }
+        imp.sender_user.replace(None);
+        imp.sender_label.set_cursor_from_name(None);
         imp.sender_label.set_label("");
         imp.sender_label.set_visible(false);
 
@@ -343,6 +375,11 @@ impl MessageBubble {
             }
         }
 
+        imp.sender_user
+            .replace(show_sender.and_then(|_| sender_label_user(message)));
+        imp.sender_label
+            .set_cursor_from_name(imp.sender_user.borrow().is_some().then_some("pointer"));
+
         {
             // Show sender label, if needed
             if let Some(maybe_id) = show_sender {
@@ -399,6 +436,16 @@ impl MessageBubble {
         }
     }
 
+    fn open_user(&self, user: &model::User) {
+        let Some(session) = self
+            .ancestor(ui::Session::static_type())
+            .and_downcast::<ui::Session>()
+        else {
+            return;
+        };
+        session.show_user_page(user);
+    }
+
     fn update_sender_color(&self, sender_id: Option<i64>) {
         let imp = self.imp();
 
@@ -413,6 +460,20 @@ impl MessageBubble {
 
         imp.sender_label.add_css_class(color_class);
         imp.sender_color_class.replace(Some(color_class.into()));
+    }
+}
+
+fn sender_label_user(message: &model::Message) -> Option<model::User> {
+    if message.chat_().is_own_chat() {
+        match message.forward_info()?.origin() {
+            model::MessageForwardOrigin::User(user) => Some(user),
+            _ => None,
+        }
+    } else {
+        match message.sender() {
+            model::MessageSender::User(user) => Some(user),
+            model::MessageSender::Chat(_) => None,
+        }
     }
 }
 
