@@ -143,7 +143,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct ForumTopicDialog(ObjectSubclass<imp::ForumTopicDialog>)
-        @extends gtk::Widget, adw::Dialog;
+        @extends gtk::Widget, adw::Dialog,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl ForumTopicDialog {

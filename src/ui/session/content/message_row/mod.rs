@@ -296,7 +296,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct Row(ObjectSubclass<imp::Row>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 #[gtk::template_callbacks]
@@ -486,7 +487,7 @@ impl Row {
         dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
 
         dialog.choose(
-            &window,
+            Some(&window),
             gio::Cancellable::NONE,
             clone!(
                 #[weak(rename_to = obj)]
@@ -814,7 +815,7 @@ impl Row {
         dialog.set_default_response(Some("report"));
         dialog.set_response_appearance("report", adw::ResponseAppearance::Destructive);
 
-        if dialog.choose_future(&window).await != "report" {
+        if dialog.choose_future(Some(&window)).await != "report" {
             return None;
         }
 

@@ -189,7 +189,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct RichTextLabel(ObjectSubclass<imp::RichTextLabel>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl RichTextLabel {
@@ -639,9 +640,9 @@ impl RichTextLabel {
             .unwrap_or_else(|| gdk::RGBA::new(0.2, 0.5, 0.9, 1.0));
         let foreground = self.color();
 
-        let mut quote_background = accent.clone();
+        let mut quote_background = accent;
         quote_background.set_alpha(0.12);
-        let mut code_background = foreground.clone();
+        let mut code_background = foreground;
         code_background.set_alpha(0.08);
 
         for block in &blocks {
@@ -983,7 +984,7 @@ fn fill_rounded_rect(
         return;
     }
     let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
-    let rounded = gsk::RoundedRect::from_rect(rect.clone(), radius);
+    let rounded = gsk::RoundedRect::from_rect(*rect, radius);
     let builder = gsk::PathBuilder::new();
     builder.add_rounded_rect(&rounded);
     let path = builder.to_path();

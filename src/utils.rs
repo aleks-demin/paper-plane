@@ -3,7 +3,6 @@ use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use gettextrs::gettext;
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
@@ -11,6 +10,7 @@ use gtk::prelude::*;
 use regex::Regex;
 
 use crate::config;
+use crate::i18n::gettext_f;
 use crate::APPLICATION_OPTS;
 use crate::TEMP_DIR;
 
@@ -90,21 +90,37 @@ pub(crate) fn human_friendly_duration(mut seconds: i32) -> String {
         let minutes = seconds / 60;
         if minutes > 0 {
             seconds %= 60;
-            gettext!("{} h {} min {} s", hours, minutes, seconds)
+            gettext_f(
+                "{hours} h {minutes} min {seconds} s",
+                &[
+                    ("hours", &hours.to_string()),
+                    ("minutes", &minutes.to_string()),
+                    ("seconds", &seconds.to_string()),
+                ],
+            )
         } else {
-            gettext!("{} h {} s", hours, seconds)
+            gettext_f(
+                "{hours} h {seconds} s",
+                &[("hours", &hours.to_string()), ("seconds", &seconds.to_string())],
+            )
         }
     } else {
         let minutes = seconds / 60;
         if minutes > 0 {
             seconds %= 60;
             if seconds > 0 {
-                gettext!("{} min {} s", minutes, seconds)
+                gettext_f(
+                    "{minutes} min {seconds} s",
+                    &[
+                        ("minutes", &minutes.to_string()),
+                        ("seconds", &seconds.to_string()),
+                    ],
+                )
             } else {
-                gettext!("{} min", minutes)
+                gettext_f("{minutes} min", &[("minutes", &minutes.to_string())])
             }
         } else {
-            gettext!("{} s", seconds)
+            gettext_f("{seconds} s", &[("seconds", &seconds.to_string())])
         }
     }
 }

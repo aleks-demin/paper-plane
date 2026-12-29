@@ -1151,9 +1151,7 @@ impl Chat {
                 } else {
                     Some(message)
                 };
-                let Some(target) = target else {
-                    return None;
-                };
+                let target = target?;
 
                 // This is the latest editable outgoing message. If it cannot be
                 // edited, older messages cannot be edited either, so stop here.

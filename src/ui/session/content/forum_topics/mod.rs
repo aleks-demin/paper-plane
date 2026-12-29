@@ -70,7 +70,7 @@ pub(crate) async fn confirm_and_delete_topic(
     dialog.set_close_response("no");
     dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
 
-    if dialog.choose_future(parent).await != "yes" {
+    if dialog.choose_future(Some(parent)).await != "yes" {
         return false;
     }
 

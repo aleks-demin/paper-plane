@@ -89,7 +89,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct MessageSticker(ObjectSubclass<imp::MessageSticker>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl ui::MessageBodyExt for MessageSticker {

@@ -541,7 +541,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct ChatHistory(ObjectSubclass<imp::ChatHistory>)
-        @extends gtk::Widget, adw::Bin;
+        @extends gtk::Widget, adw::Bin,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl Default for ChatHistory {
@@ -1042,7 +1043,7 @@ impl ChatHistory {
             dialog.set_close_response("no");
             dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
 
-            if dialog.choose_future(&self.parent_window().unwrap()).await == "yes" {
+            if dialog.choose_future(Some(&self.parent_window().unwrap())).await == "yes" {
                 match tdlib::functions::leave_chat(chat.id(), chat.session_().client_().id()).await
                 {
                     Ok(_) => {

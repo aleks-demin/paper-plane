@@ -141,12 +141,14 @@ impl OtherDevice {
                     let size = obj.imp().image.pixel_size() as usize;
                     let bytes_per_pixel = 3;
 
-                    let data_luma = qrcode_generator::to_image_from_str(
-                        data.0.link,
-                        qrcode_generator::QrCodeEcc::Low,
-                        size,
+                    let symbol = qrcode_generator::qr::Encoder::new(
+                        qrcode_generator::qr::ErrorCorrection::Low,
                     )
+                    .encode_text(&data.0.link)
                     .unwrap();
+                    let data_luma = qrcode_generator::Renderer::new(&symbol, size)
+                        .to_luma8()
+                        .unwrap();
 
                     let bytes = glib::Bytes::from_owned(
                         // gdk::Texture only knows 3 byte color spaces, thus convert Luma.

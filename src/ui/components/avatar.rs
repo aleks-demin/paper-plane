@@ -126,7 +126,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct Avatar(ObjectSubclass<imp::Avatar>)
-        @extends gtk::Widget, adw::Bin;
+        @extends gtk::Widget, adw::Bin,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl Default for Avatar {
@@ -496,7 +497,7 @@ impl Avatar {
         let class_name = format!("custom-color-{color:06x}");
         COLOR_PROVIDERS.with(|providers| {
             let mut providers = providers.borrow_mut();
-            if !providers.contains_key(&color) {
+            providers.entry(color).or_insert_with(|| {
                 let provider = gtk::CssProvider::new();
                 provider.load_from_string(&format!(
                     "avatar.{class_name} {{ background-color: #{color:06X}; color: #FFFFFF; }}"
@@ -507,8 +508,8 @@ impl Avatar {
                     &provider,
                     gtk::STYLE_PROVIDER_PRIORITY_USER,
                 );
-                providers.insert(color, provider);
-            }
+                provider
+            });
         });
         imp.avatar.add_css_class(&class_name);
         imp.color_class.replace(Some(class_name));

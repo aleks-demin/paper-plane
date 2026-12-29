@@ -134,7 +134,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct Window(ObjectSubclass<imp::Window>)
-        @extends gtk::Widget, gtk::Window, gtk::ApplicationWindow, adw::ApplicationWindow;
+        @extends gtk::Widget, gtk::Window, gtk::ApplicationWindow, adw::ApplicationWindow,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Root, gtk::Native, gtk::ShortcutManager, gio::ActionMap, gio::ActionGroup;
 }
 
 impl Window {

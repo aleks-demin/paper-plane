@@ -165,7 +165,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct ChatFolderDialog(ObjectSubclass<imp::ChatFolderDialog>)
-        @extends gtk::Widget, adw::Dialog;
+        @extends gtk::Widget, adw::Dialog,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl ChatFolderDialog {

@@ -15,27 +15,27 @@ download-tdlib = ["tdlib/download-tdlib"]
 pkg-config = ["tdlib/pkg-config"]
 
 [dependencies]
-adw = { version = "0.7", package = "libadwaita", features = ["v1_7"] }
+adw = { version = "0.9", package = "libadwaita", features = ["v1_8"] }
 anyhow = "1"
 async-channel = "2"
 ellipse = "0.2"
+flate2 = "1"
 futures = { version = "0.3", default-features = false }
-gettext-rs = { version = "=0.7.0", features = ["gettext-system"] }
-gtk = { version = "0.9", package = "gtk4", features = ["gnome_47", "blueprint"] }
+gettext-rs = { version = "0.9", features = ["gettext-system"] }
+gtk = { version = "0.11", package = "gtk4", features = ["gnome_49", "blueprint"] }
 indexmap = "2"
 libc = "0.2"
 libvpx-native-sys = "5"
 locale_config = "0.3"
 log = "0.4"
 matroska-demuxer = "0.8"
-ori = { git = "https://github.com/paper-plane-developers/origami.git", tag="v0.9.0", package = "origami" }
-pretty_env_logger = "0.5"
-qrcode-generator = { version = "5", default-features = false }
+pretty_env_logger = "0.6"
+qrcode-generator = { version = "6", default-features = false, features = ["qr"] }
 regex = "1"
-rlt = { git = "https://github.com/paper-plane-developers/gtk-rlottie-rs.git", tag = "v0.9.0", package = "gtk-rlottie" }
-shumate = { version = "0.6", package = "libshumate" }
+rlottie = "0.5"
+shumate = { version = "0.8", package = "libshumate" }
 tdlib = { version = "1.4", package = "tdlib-rs", default-features = false }
-temp-dir = "0.1"
+temp-dir = "0.2"
 thiserror = "2"
 
 [build-dependencies]

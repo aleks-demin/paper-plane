@@ -102,7 +102,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct MessageVenue(ObjectSubclass<imp::MessageVenue>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl MessageBodyExt for MessageVenue {

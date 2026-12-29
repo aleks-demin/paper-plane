@@ -121,7 +121,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct MessageIndicators(ObjectSubclass<imp::MessageIndicators>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl MessageIndicators {
@@ -312,7 +313,6 @@ impl MessageIndicators {
                 .map(model::Message::interaction_info)
                 .map(|interaction_info| interaction_info.reply_count())
                 .unwrap_or(0)
-                .max(0)
         };
         let label = if reply_count > 0 {
             reply_count.to_string()

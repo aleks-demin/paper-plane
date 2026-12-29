@@ -83,7 +83,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct MessageInlineKeyboard(ObjectSubclass<imp::MessageInlineKeyboard>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl MessageInlineKeyboard {
@@ -293,7 +294,7 @@ impl MessageInlineKeyboard {
                 dialog.add_response("ok", &gettext("_OK"));
                 dialog.set_default_response(Some("ok"));
                 dialog.set_close_response("ok");
-                dialog.choose(&window, gio::Cancellable::NONE, |_| {});
+                dialog.choose(Some(&window), gio::Cancellable::NONE, |_| {});
             } else if !answer.text.is_empty() {
                 utils::show_toast(self, answer.text.clone());
             }

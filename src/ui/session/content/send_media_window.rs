@@ -48,7 +48,7 @@ struct PendingItem {
 }
 
 struct SpoilerUi {
-    blur_overlay: ui::BlurOverlay,
+    spoiler_overlay: ui::SpoilerOverlay,
     badge: gtk::Image,
 }
 
@@ -167,7 +167,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct SendMediaWindow(ObjectSubclass<imp::SendMediaWindow>)
-        @extends gtk::Widget, gtk::Window, adw::Window;
+        @extends gtk::Widget, gtk::Window, adw::Window,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Root, gtk::Native, gtk::ShortcutManager;
 }
 
 impl SendMediaWindow {
@@ -520,7 +521,7 @@ impl SendMediaWindow {
         card.append(&content);
 
         let content_type = if item.content_type.is_empty() {
-            gio::content_type_guess(Some(&item.display_name), &[])
+            gio::content_type_guess(Some(&item.display_name), None)
                 .0
                 .to_string()
         } else {
@@ -554,11 +555,11 @@ impl SendMediaWindow {
     }
 
     fn wrap_media_preview(&self, content: &impl IsA<gtk::Widget>, index: usize) -> gtk::Overlay {
-        let blur_overlay = ui::BlurOverlay::new();
-        blur_overlay.set_child(content);
+        let spoiler_overlay = ui::SpoilerOverlay::new();
+        spoiler_overlay.set_child(content);
 
         let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&blur_overlay));
+        overlay.set_child(Some(&spoiler_overlay));
 
         let badge = gtk::Image::from_icon_name("view-conceal-symbolic");
         badge.add_css_class("osd-indicator");
@@ -570,7 +571,7 @@ impl SendMediaWindow {
         overlay.add_overlay(&badge);
 
         self.imp().spoiler_uis.borrow_mut()[index] = Some(SpoilerUi {
-            blur_overlay,
+            spoiler_overlay,
             badge,
         });
 
@@ -660,7 +661,7 @@ impl SendMediaWindow {
         item.has_spoiler.set(has_spoiler);
 
         if let Some(Some(ui)) = self.imp().spoiler_uis.borrow().get(index) {
-            ui.blur_overlay.set_hidden(has_spoiler);
+            ui.spoiler_overlay.set_hidden(has_spoiler);
             ui.badge.set_visible(has_spoiler);
         }
     }

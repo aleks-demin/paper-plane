@@ -102,7 +102,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct ChatHistoryRow(ObjectSubclass<imp::ChatHistoryRow>)
-        @extends gtk::Widget, adw::Bin;
+        @extends gtk::Widget, adw::Bin,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl Default for ChatHistoryRow {

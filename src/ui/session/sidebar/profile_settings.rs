@@ -470,7 +470,7 @@ impl ProfileSettings {
         let timezone = glib::TimeZone::local();
         let initial_date = glib::DateTime::new(&timezone, year, month, day, 0, 0, 0.0)
             .unwrap_or_else(|_| today.clone());
-        calendar.select_day(&initial_date);
+        calendar.set_date(&initial_date);
 
         let year_spin = gtk::SpinButton::with_range(1900.0, today.year() as f64, 1.0);
         year_spin.set_numeric(true);
@@ -495,7 +495,7 @@ impl ProfileSettings {
                     0,
                     0.0,
                 ) {
-                    calendar.select_day(&new_date);
+                    calendar.set_date(&new_date);
                 }
                 syncing.set(false);
             }
@@ -607,7 +607,7 @@ impl ProfileSettings {
         dialog.set_default_response(Some("cancel"));
         dialog.set_response_appearance("log-out", adw::ResponseAppearance::Destructive);
 
-        if dialog.choose_future(&parent).await != "log-out" {
+        if dialog.choose_future(Some(&parent)).await != "log-out" {
             return;
         }
 

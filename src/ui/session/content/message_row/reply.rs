@@ -111,7 +111,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct MessageReply(ObjectSubclass<imp::MessageReply>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl MessageReply {

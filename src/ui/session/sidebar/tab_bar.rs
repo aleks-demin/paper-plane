@@ -128,7 +128,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct TabBar(ObjectSubclass<imp::TabBar>)
-        @extends gtk::Widget, gtk::Box;
+        @extends gtk::Widget, gtk::Box,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl TabBar {

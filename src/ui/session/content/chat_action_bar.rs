@@ -333,7 +333,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct ChatActionBar(ObjectSubclass<imp::ChatActionBar>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl Default for ChatActionBar {
@@ -687,7 +688,7 @@ impl ChatActionBar {
                     .await
                     .ok()
                     .and_then(|info| info.content_type())
-                    .unwrap_or_else(|| gio::content_type_guess(Some(&display_name), &[]).0);
+                    .unwrap_or_else(|| gio::content_type_guess(Some(&display_name), None).0);
 
                 if PHOTO_MIME_TYPES.contains(&content_type.as_str()) {
                     ui::SendMediaKind::Photo

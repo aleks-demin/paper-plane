@@ -9,6 +9,7 @@ use gtk::gio;
 use gtk::glib;
 
 use crate::model;
+use crate::ui::LottieAnimation;
 use crate::ui::WebmAnimation;
 use crate::utils;
 
@@ -130,7 +131,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct Sticker(ObjectSubclass<imp::Sticker>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl Sticker {
@@ -257,7 +259,7 @@ impl Sticker {
 
     pub(crate) fn play_animation(&self) {
         if let Some(animation) = &*self.imp().child.borrow() {
-            if let Some(animation) = animation.downcast_ref::<rlt::Animation>() {
+            if let Some(animation) = animation.downcast_ref::<LottieAnimation>() {
                 if !animation.is_playing() {
                     animation.play();
                 }
@@ -279,7 +281,7 @@ impl Sticker {
         let looped = binding.looped;
         let widget: gtk::Widget = match binding.format {
             tdlib::enums::StickerFormat::Tgs => {
-                let animation = rlt::Animation::from_filename(&path);
+                let animation = LottieAnimation::from_filename(&path);
                 animation.set_loop(looped);
                 animation.use_cache(looped);
                 animation.play();

@@ -154,6 +154,7 @@ pub(crate) fn calculate_album_grid(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn layout_two(
     ratios: &[f64],
     proportions: &[Proportion],
@@ -607,7 +608,7 @@ fn layout_complex(
         };
         let diff = (total_height - max_height).abs() * short_penalty * increasing_penalty;
 
-        if optimal.map_or(true, |(_, optimal_diff)| diff < optimal_diff) {
+        if optimal.is_none_or(|(_, optimal_diff)| diff < optimal_diff) {
             optimal = Some((attempt, diff));
         }
     }

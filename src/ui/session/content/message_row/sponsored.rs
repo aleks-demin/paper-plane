@@ -125,7 +125,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct MessageSponsored(ObjectSubclass<imp::MessageSponsored>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl ui::MessageBodyExt for MessageSponsored {

@@ -110,7 +110,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct ChatSearchResults(ObjectSubclass<imp::ChatSearchResults>)
-        @extends gtk::Widget, adw::Bin;
+        @extends gtk::Widget, adw::Bin,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl ChatSearchResults {

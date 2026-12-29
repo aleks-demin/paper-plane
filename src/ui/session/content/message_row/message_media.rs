@@ -102,7 +102,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct MessageMedia(ObjectSubclass<imp::MessageMedia>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 /// Displays a single photo or video, or a media album, as one media mosaic.

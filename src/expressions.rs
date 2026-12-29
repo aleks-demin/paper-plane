@@ -1,6 +1,7 @@
 use gettextrs::gettext;
 use gtk::glib;
 
+use crate::i18n::gettext_f;
 use crate::model;
 
 /// Creates an expression that produces the display name of a chat. This will either produce the
@@ -98,23 +99,26 @@ pub(crate) fn restriction_label(chat: &model::Chat, topic: Option<&model::ForumT
                     let date =
                         glib::DateTime::from_unix_utc(status.restricted_until_date.into()).unwrap();
 
-                    gettext!(
-                        "The admins of this group have restricted you from writing here until {}",
-                        date.format(&if glib::DateTime::now_local()
-                            .unwrap()
-                            .difference(&date)
-                            .as_days()
-                            == 0
-                        {
-                            gettext("%l:%M %p")
-                        } else {
-                            // Translators: This is a date and time representation, without seconds.
-                            // Here you may want to change to a 24-hours representation and change order, based on your locale.
-                            // You can use this site to learn more: https://www.strfti.me/
-                            gettext("%B %e, %Y %l:%M %p")
-                        })
-                        .unwrap()
-                        .to_string()
+                    gettext_f(
+                        "The admins of this group have restricted you from writing here until {date}",
+                        &[(
+                            "date",
+                            &date
+                                .format(&if glib::DateTime::now_local()
+                                    .unwrap()
+                                    .difference(&date)
+                                    .as_days()
+                                    == 0
+                                {
+                                    gettext("%l:%M %p")
+                                } else {
+                                    // Translators: This is a date and time representation, without seconds.
+                                    // Here you may want to change to a 24-hours representation and change order, based on your locale.
+                                    // You can use this site to learn more: https://www.strfti.me/
+                                    gettext("%B %e, %Y %l:%M %p")
+                                })
+                                .unwrap(),
+                        )],
                     )
                 };
             }

@@ -210,7 +210,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct ForumTopics(ObjectSubclass<imp::ForumTopics>)
-        @extends gtk::Widget, adw::Bin;
+        @extends gtk::Widget, adw::Bin,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl Default for ForumTopics {
@@ -605,7 +606,7 @@ impl ForumTopics {
             return;
         };
 
-        if dialog.choose_future(&parent).await == "yes" {
+        if dialog.choose_future(Some(&parent)).await == "yes" {
             match tdlib::functions::leave_chat(chat.id(), chat.session_().client_().id()).await {
                 Ok(_) => {
                     utils::ancestor::<_, ui::Session>(self).unselect_chat();

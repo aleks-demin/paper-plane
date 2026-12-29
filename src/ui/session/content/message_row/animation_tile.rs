@@ -11,7 +11,7 @@ use gtk::subclass::prelude::*;
 use super::FileStatus;
 use crate::model;
 use crate::model::MediaType;
-use crate::ui::BlurOverlay;
+use crate::ui::SpoilerOverlay;
 
 const INDICATOR_LABEL: &str = "GIF";
 /// The duration of the crossfade animation, in ms.
@@ -26,7 +26,7 @@ mod imp {
         /// instead of being cropped to fill the tile.
         pub(super) fit_mode: Cell<bool>,
         pub(super) overlay: gtk::Overlay,
-        pub(super) spoiler_overlay: OnceCell<BlurOverlay>,
+        pub(super) spoiler_overlay: OnceCell<SpoilerOverlay>,
         pub(super) picture: super::super::MediaPicture,
         pub(super) indicator: gtk::Label,
         pub(super) download_button: super::super::MediaDownloadButton,
@@ -106,7 +106,7 @@ mod imp {
             self.click.set_button(1);
             self.overlay.add_controller(self.click.clone());
 
-            let spoiler_overlay = BlurOverlay::new();
+            let spoiler_overlay = SpoilerOverlay::new();
             spoiler_overlay.set_child(&self.overlay);
             spoiler_overlay.add_css_class("media-spoiler");
             spoiler_overlay.set_overflow(gtk::Overflow::Hidden);
@@ -217,7 +217,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct AnimationTile(ObjectSubclass<imp::AnimationTile>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl Default for AnimationTile {

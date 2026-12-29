@@ -19,7 +19,7 @@ mod imp {
     use super::*;
 
     #[derive(Default)]
-    pub(crate) struct BlurOverlay {
+    pub(crate) struct SpoilerOverlay {
         pub(super) child: RefCell<Option<gtk::Widget>>,
         pub(super) progress: Cell<f32>,
         pub(super) point: Cell<(f32, f32)>,
@@ -28,9 +28,9 @@ mod imp {
     }
 
     #[glib::object_subclass]
-    impl ObjectSubclass for BlurOverlay {
-        const NAME: &'static str = "PaplBlurOverlay";
-        type Type = super::BlurOverlay;
+    impl ObjectSubclass for SpoilerOverlay {
+        const NAME: &'static str = "PaplSpoilerOverlay";
+        type Type = super::SpoilerOverlay;
         type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
@@ -38,7 +38,7 @@ mod imp {
         }
     }
 
-    impl ObjectImpl for BlurOverlay {
+    impl ObjectImpl for SpoilerOverlay {
         fn constructed(&self) {
             self.parent_constructed();
 
@@ -69,7 +69,7 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for BlurOverlay {
+    impl WidgetImpl for SpoilerOverlay {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
             let progress = obj.imp().progress.get();
@@ -108,17 +108,18 @@ mod imp {
 }
 
 glib::wrapper! {
-    pub(crate) struct BlurOverlay(ObjectSubclass<imp::BlurOverlay>)
-        @extends gtk::Widget;
+    pub(crate) struct SpoilerOverlay(ObjectSubclass<imp::SpoilerOverlay>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-impl Default for BlurOverlay {
+impl Default for SpoilerOverlay {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl BlurOverlay {
+impl SpoilerOverlay {
     pub(crate) fn new() -> Self {
         glib::Object::new()
     }

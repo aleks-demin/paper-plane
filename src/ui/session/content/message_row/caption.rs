@@ -162,7 +162,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct MessageCaption(ObjectSubclass<imp::MessageCaption>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl MessageCaption {

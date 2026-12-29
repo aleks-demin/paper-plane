@@ -21,7 +21,6 @@ use std::str::FromStr;
 use std::sync::OnceLock;
 
 use gettextrs::gettext;
-use gettextrs::LocaleCategory;
 use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
@@ -41,13 +40,12 @@ fn main() -> glib::ExitCode {
             // Print version ...
             println!("paper-plane {}", config::VERSION);
             // ... and exit application.
-            1
+            std::ops::ControlFlow::Break(glib::ExitCode::new(1))
         } else {
             adw::init().expect("Failed to init GTK/libadwaita");
             ui::init();
 
             // Prepare i18n
-            gettextrs::setlocale(LocaleCategory::LcAll, "");
             gettextrs::bindtextdomain(config::GETTEXT_PACKAGE, config::LOCALEDIR)
                 .expect("Unable to bind the text domain");
             gettextrs::textdomain(config::GETTEXT_PACKAGE)
@@ -90,13 +88,13 @@ fn main() -> glib::ExitCode {
                 (None, None) => (),
                 _ => {
                     log::error!("Both client-id and client-secret must be set together");
-                    return 1;
+                    return std::ops::ControlFlow::Break(glib::ExitCode::new(1));
                 }
             };
 
             APPLICATION_OPTS.set(application_opts).unwrap();
 
-            -1
+            std::ops::ControlFlow::Continue(())
         }
     });
 
@@ -121,7 +119,7 @@ fn main() -> glib::ExitCode {
     // persisted at this point (tdlib writes its database incrementally),
     // so terminate the process without running any destructors.
     drop(temp_dir);
-    unsafe { libc::_exit(exit_code.value()) }
+    unsafe { libc::_exit(exit_code.get().into()) }
 }
 
 /// Global options for the application
