@@ -65,6 +65,7 @@ pub(crate) use self::session::MessageCaption;
 pub(crate) use self::session::MessageDocument;
 pub(crate) use self::session::MessageDocumentStatusIndicator;
 pub(crate) use self::session::MessageIndicators;
+pub(crate) use self::session::MessageInlineKeyboard;
 pub(crate) use self::session::MessageLocation;
 pub(crate) use self::session::MessageMedia;
 pub(crate) use self::session::MessageReactions;
@@ -152,6 +153,7 @@ pub(crate) fn init() {
     MessageDocumentStatusIndicator::static_type();
     MessageEntry::static_type();
     MessageIndicators::static_type();
+    MessageInlineKeyboard::static_type();
     MessageLocation::static_type();
     MessageAnimation::static_type();
     MessageMedia::static_type();

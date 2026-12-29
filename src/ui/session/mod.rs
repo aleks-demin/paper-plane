@@ -44,6 +44,7 @@ pub(crate) use self::content::MessageCaption;
 pub(crate) use self::content::MessageDocument;
 pub(crate) use self::content::MessageDocumentStatusIndicator;
 pub(crate) use self::content::MessageIndicators;
+pub(crate) use self::content::MessageInlineKeyboard;
 pub(crate) use self::content::MessageLocation;
 pub(crate) use self::content::MessageMedia;
 pub(crate) use self::content::MessageReactions;

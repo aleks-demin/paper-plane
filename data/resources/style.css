@@ -297,6 +297,22 @@ messagebubble.sponsored > box {
   padding: 0;
 }
 
+messageinlinekeyboard {
+  margin-top: 4px;
+}
+
+messageinlinekeyboard button.inline-keyboard-button {
+  padding: 4px 10px;
+  min-height: 28px;
+  border-radius: 9px;
+  font-weight: 600;
+}
+
+messageinlinekeyboard button.inline-success {
+  background-color: #26a269;
+  color: white;
+}
+
 messagereactions {
   margin-top: 3px;
 }

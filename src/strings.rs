@@ -566,6 +566,21 @@ pub(crate) fn message_content_preview(message: &model::Message) -> PreviewText {
         MessageChatUpgradeFrom(_) | MessageChatUpgradeTo(_) => {
             gettext("The group was upgraded to a supergroup").into()
         }
+        MessagePaidMessagePriceChanged(data) => {
+            let count = data.paid_message_star_count;
+            if count == 0 {
+                gettext("Sending messages is now free").into()
+            } else {
+                let count_string = count.to_string();
+                ngettext_f(
+                    "The price for sending messages was changed to {count} Telegram Star",
+                    "The price for sending messages was changed to {count} Telegram Stars",
+                    count as u32,
+                    &[("count", &count_string)],
+                )
+                .into()
+            }
+        }
         MessageVenue(data) => {
             gettext_f("Location, {venue}", &[("venue", &data.venue.title)]).into()
         }

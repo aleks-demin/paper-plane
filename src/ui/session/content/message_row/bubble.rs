@@ -56,6 +56,8 @@ mod imp {
         #[template_child]
         pub(super) indicators: TemplateChild<ui::MessageIndicators>,
         #[template_child]
+        pub(super) inline_keyboard: TemplateChild<ui::MessageInlineKeyboard>,
+        #[template_child]
         pub(super) reactions: TemplateChild<ui::MessageReactions>,
     }
 
@@ -256,6 +258,7 @@ impl MessageBubble {
         }
 
         imp.indicators.clear();
+        imp.inline_keyboard.clear();
         imp.reactions.clear();
         imp.suffix_stack.set_visible(false);
     }
@@ -290,6 +293,9 @@ impl MessageBubble {
         }
         {
             imp.indicators.set_message(message.upcast_ref());
+        }
+        {
+            imp.inline_keyboard.set_message(message.clone().upcast());
         }
         {
             imp.reactions.set_message(message.clone().upcast());

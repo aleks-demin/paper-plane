@@ -90,6 +90,8 @@ mod imp {
         #[property(get)]
         pub(super) content: RefCell<model::BoxedMessageContent>,
         #[property(get)]
+        pub(super) reply_markup: RefCell<Option<model::BoxedReplyMarkup>>,
+        #[property(get)]
         pub(super) is_edited: Cell<bool>,
         /// The id of the media album this message belongs to, or 0 if it
         /// doesn't belong to one.
@@ -182,6 +184,8 @@ impl Message {
 
         imp.content
             .replace(model::BoxedMessageContent(td_message.content));
+        imp.reply_markup
+            .replace(td_message.reply_markup.map(model::BoxedReplyMarkup));
         imp.is_edited.set(td_message.edit_date > 0);
 
         obj
@@ -323,10 +327,37 @@ impl Message {
                 let new_content = model::BoxedMessageContent(data.new_content);
                 self.set_content(new_content);
             }
-            MessageEdited(data) => self.set_is_edited(data.edit_date > 0),
+            MessageEdited(data) => {
+                self.set_is_edited(data.edit_date > 0);
+                self.set_reply_markup(data.reply_markup.map(model::BoxedReplyMarkup));
+            }
             MessageInteractionInfo(data) => self.interaction_info().update(data.interaction_info),
             _ => {}
         }
+    }
+
+    /// Sends a callback query to the bot that sent this message and returns
+    /// its answer.
+    pub(crate) async fn answer_callback_query(
+        &self,
+        data: String,
+    ) -> Result<tdlib::types::CallbackQueryAnswer, tdlib::types::Error> {
+        let chat = self.chat_();
+        let payload =
+            tdlib::enums::CallbackQueryPayload::Data(tdlib::types::CallbackQueryPayloadData {
+                data,
+            });
+
+        let answer = tdlib::functions::get_callback_query_answer(
+            chat.id(),
+            self.id(),
+            payload,
+            chat.session_().client_().id(),
+        )
+        .await?;
+
+        let tdlib::enums::CallbackQueryAnswer::CallbackQueryAnswer(answer) = answer;
+        Ok(answer)
     }
 
     pub(crate) async fn delete(&self, revoke: bool) -> Result<(), tdlib::types::Error> {
@@ -408,6 +439,14 @@ impl Message {
         );
         self.imp().content.replace(content);
         self.notify_content();
+    }
+
+    fn set_reply_markup(&self, reply_markup: Option<model::BoxedReplyMarkup>) {
+        if *self.imp().reply_markup.borrow() == reply_markup {
+            return;
+        }
+        self.imp().reply_markup.replace(reply_markup);
+        self.notify_reply_markup();
     }
 
     fn set_is_edited(&self, is_edited: bool) {

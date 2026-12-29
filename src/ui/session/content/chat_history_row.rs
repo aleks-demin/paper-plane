@@ -163,7 +163,8 @@ impl ChatHistoryRow {
                             | MessageForumTopicIsClosedToggled(_)
                             | MessageForumTopicIsHiddenToggled(_)
                             | MessageChatUpgradeFrom(_)
-                            | MessageChatUpgradeTo(_) => {
+                            | MessageChatUpgradeTo(_)
+                            | MessagePaidMessagePriceChanged(_) => {
                                 self.get_or_create_event_row()
                                     .set_label(&strings::message_content(message));
                             }
