@@ -8,6 +8,7 @@
           <object class="AdwHeaderBar">
             <child type="title">
               <object class="GtkStack" id="title_stack">
+                <property name="hexpand">True</property>
                 <property name="hhomogeneous">False</property>
                 <child>
                   <object class="GtkStackPage">
@@ -59,10 +60,115 @@
                     </property>
                   </object>
                 </child>
+                <child>
+                  <object class="GtkStackPage">
+                    <property name="name">search</property>
+                    <property name="child">
+              <object class="GtkBox" id="search_nav_bar">
+                <property name="hexpand">True</property>
+                <property name="spacing">6</property>
+                <child>
+                  <object class="GtkOverlay">
+                    <property name="hexpand">True</property>
+                    <property name="child">
+                      <object class="GtkEntry" id="search_entry">
+                        <property name="hexpand">True</property>
+                        <property name="placeholder-text" translatable="yes">Search messages</property>
+                        <property name="primary-icon-name">system-search-symbolic</property>
+                        <property name="primary-icon-activatable">False</property>
+                        <style>
+                          <class name="search-field"/>
+                        </style>
+                      </object>
+                    </property>
+                    <child type="overlay">
+                      <object class="GtkBox">
+                        <property name="halign">end</property>
+                        <property name="valign">center</property>
+                        <property name="margin-end">4</property>
+                        <child>
+                          <object class="GtkSpinner" id="search_loading_spinner">
+                            <property name="visible">False</property>
+                            <property name="width-request">16</property>
+                            <property name="height-request">16</property>
+                            <property name="margin-start">6</property>
+                            <property name="margin-end">6</property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkButton" id="search_clear_button">
+                            <property name="visible">False</property>
+                            <property name="icon-name">edit-clear-symbolic</property>
+                            <property name="tooltip-text" translatable="yes">Clear</property>
+                            <accessibility>
+                              <property name="label" translatable="yes">Clear</property>
+                            </accessibility>
+                            <style>
+                              <class name="flat"/>
+                            </style>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkLabel" id="search_count_label">
+                    <property name="xalign">0</property>
+                    <style>
+                      <class name="caption"/>
+                      <class name="dim-label"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton">
+                    <property name="icon-name">go-up-symbolic</property>
+                    <property name="action-name">chat-history.search-older</property>
+                    <property name="tooltip-text" translatable="yes">Older Result</property>
+                    <accessibility>
+                      <property name="label" translatable="yes">Older Result</property>
+                    </accessibility>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton">
+                    <property name="icon-name">go-down-symbolic</property>
+                    <property name="action-name">chat-history.search-newer</property>
+                    <property name="tooltip-text" translatable="yes">Newer Result</property>
+                    <accessibility>
+                      <property name="label" translatable="yes">Newer Result</property>
+                    </accessibility>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton">
+                    <property name="icon-name">window-close-symbolic</property>
+                    <property name="action-name">chat-history.search-close</property>
+                    <property name="tooltip-text" translatable="yes">Close Search</property>
+                    <accessibility>
+                      <property name="label" translatable="yes">Close Search</property>
+                    </accessibility>
+                  </object>
+                </child>
+              </object>
+                    </property>
+                  </object>
+                </child>
               </object>
             </child>
             <child type="end">
-              <object class="GtkMenuButton">
+              <object class="GtkButton" id="search_button">
+                <property name="icon-name">system-search-symbolic</property>
+                <property name="action-name">chat-history.search</property>
+                <property name="tooltip-text" translatable="yes">Search in Chat</property>
+                <accessibility>
+                  <property name="label" translatable="yes">Search in Chat</property>
+                </accessibility>
+              </object>
+            </child>
+            <child type="end">
+              <object class="GtkMenuButton" id="menu_button">
                 <property name="icon-name">view-more-symbolic</property>
                 <property name="menu-model">chat-menu-model</property>
               </object>
@@ -123,6 +229,23 @@
                     </child>
                   </object>
                 </child>
+              </object>
+            </child>
+            <child type="overlay">
+              <object class="GtkBox" id="search_results_backdrop">
+                <property name="visible">False</property>
+                <property name="hexpand">True</property>
+                <property name="vexpand">True</property>
+              </object>
+            </child>
+            <child type="overlay">
+              <object class="PaplChatSearchResults" id="search_results">
+                <property name="visible">False</property>
+                <property name="halign">fill</property>
+                <property name="valign">start</property>
+                <property name="margin-top">6</property>
+                <property name="margin-start">12</property>
+                <property name="margin-end">12</property>
               </object>
             </child>
             <child>

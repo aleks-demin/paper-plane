@@ -1,0 +1,40 @@
+using Gtk 4.0;
+
+
+template $PaplChatSearchResultRow {
+  layout-manager: BoxLayout {
+    orientation: vertical;
+    spacing: 3;
+  };
+
+  Box {
+    spacing: 12;
+
+    Label sender_label {
+      hexpand: true;
+      xalign: 0;
+      ellipsize: end;
+      styles ["heading"]
+    }
+
+    Label timestamp_label {
+      xalign: 1;
+      styles ["caption", "dim-label"]
+    }
+  }
+
+  Box {
+    spacing: 6;
+
+    Label media_label {
+      valign: start;
+      visible: false;
+    }
+
+    Label snippet_label {
+      hexpand: true;
+      xalign: 0;
+      ellipsize: end;
+    }
+  }
+}

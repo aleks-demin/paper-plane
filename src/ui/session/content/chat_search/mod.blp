@@ -1,0 +1,68 @@
+using Gtk 4.0;
+using Adw 1;
+
+
+template $PaplChatSearchResults : Adw.Bin {
+  height-request: 400;
+
+  child: Stack stack {
+    vexpand: true;
+
+    StackPage {
+      name: "initial";
+
+      child: Adw.StatusPage initial_status {
+        icon-name: "system-search-symbolic";
+        title: _("Search Messages");
+        description: _("Search all messages in this chat.");
+        styles ["compact"]
+      };
+    }
+
+    StackPage {
+      name: "loading";
+
+      child: Box {
+        halign: center;
+        valign: center;
+
+        Spinner {
+          width-request: 32;
+          height-request: 32;
+        }
+      };
+    }
+
+    StackPage {
+      name: "results";
+
+      child: ScrolledWindow scrolled_window {
+        hscrollbar-policy: never;
+        vexpand: true;
+
+        child: Box {
+          orientation: vertical;
+          spacing: 6;
+          margin-top: 6;
+          margin-bottom: 6;
+          margin-start: 6;
+          margin-end: 6;
+
+          ListBox list_box {
+            selection-mode: none;
+            activate-on-single-click: true;
+          }
+
+          Spinner load_more_spinner {
+            width-request: 24;
+            height-request: 24;
+            margin-top: 6;
+            margin-bottom: 6;
+            halign: center;
+            visible: false;
+          }
+        };
+      };
+    }
+  };
+}

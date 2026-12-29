@@ -368,6 +368,15 @@ impl Row {
         self.imp().bubble.borrow().clone().unwrap()
     }
 
+    pub(crate) fn set_search_highlighted(&self, highlighted: bool) {
+        let bubble = self.bubble();
+        if highlighted {
+            bubble.add_css_class("search-highlighted");
+        } else {
+            bubble.remove_css_class("search-highlighted");
+        }
+    }
+
     fn clear_content(&self) {
         let imp = self.imp();
 

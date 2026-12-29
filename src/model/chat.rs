@@ -26,6 +26,17 @@ pub(crate) struct MediaSearchPage {
     pub(crate) next_from_message_id: MessageId,
 }
 
+/// A page of messages matching a text query in a chat.
+pub(crate) struct MessageSearchPage {
+    /// The matching messages, in reverse chronological order.
+    pub(crate) messages: Vec<model::Message>,
+    /// An opaque cursor from which the next page must be requested, or `None`
+    /// if there are no more messages.
+    pub(crate) next_cursor: Option<String>,
+    /// Approximate total number of matching messages, or `-1` if unknown.
+    pub(crate) total_count: i32,
+}
+
 #[derive(Clone, Debug, glib::Boxed)]
 #[boxed_type(name = "ChatType")]
 pub(crate) enum ChatType {
@@ -975,6 +986,73 @@ impl Chat {
                 .into_iter()
                 .map(|m| self.insert_message(m))
                 .collect(),
+        })
+    }
+
+    /// Searches for messages matching `query` in this chat, optionally limited
+    /// to a forum topic, and starting from the opaque `cursor` returned by the
+    /// previous page.
+    ///
+    /// Secret chats use their dedicated search API, as TDLib doesn't allow
+    /// searching them with `searchChatMessages`.
+    pub(crate) async fn search_messages(
+        &self,
+        query: &str,
+        topic: Option<&model::ForumTopic>,
+        from_cursor: Option<&str>,
+        limit: i32,
+    ) -> Result<MessageSearchPage, tdlib::types::Error> {
+        let client_id = self.session_().client_().id();
+
+        let (td_messages, next_cursor, total_count) = match self.chat_type() {
+            model::ChatType::Secret(_) => {
+                let tdlib::enums::FoundMessages::FoundMessages(data) =
+                    tdlib::functions::search_secret_messages(
+                        self.id(),
+                        query.to_owned(),
+                        from_cursor.unwrap_or_default().to_owned(),
+                        limit,
+                        None,
+                        client_id,
+                    )
+                    .await?;
+
+                let next_cursor = (!data.next_offset.is_empty()).then_some(data.next_offset);
+                (data.messages, next_cursor, data.total_count)
+            }
+            _ => {
+                let from_message_id = from_cursor
+                    .and_then(|cursor| cursor.parse::<MessageId>().ok())
+                    .unwrap_or_default();
+
+                let tdlib::enums::FoundChatMessages::FoundChatMessages(data) =
+                    tdlib::functions::search_chat_messages(
+                        self.id(),
+                        topic.map(model::ForumTopic::message_topic),
+                        query.to_owned(),
+                        None,
+                        from_message_id,
+                        0,
+                        limit,
+                        None,
+                        client_id,
+                    )
+                    .await?;
+
+                let next_cursor =
+                    (data.next_from_message_id > 0).then(|| data.next_from_message_id.to_string());
+                (data.messages, next_cursor, data.total_count)
+            }
+        };
+
+        Ok(MessageSearchPage {
+            messages: td_messages
+                .into_iter()
+                .filter(|message| message.id != 0)
+                .map(|message| self.insert_message(message))
+                .collect(),
+            next_cursor,
+            total_count,
         })
     }
 

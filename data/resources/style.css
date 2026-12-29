@@ -212,6 +212,37 @@ messagebubble.outgoing {
   background-color: #ddecff;
 }
 
+messagebubble.search-highlighted {
+  box-shadow: 0 0 0 3px alpha(@accent_bg_color, 0.55), 0 1px alpha(black, 0.1);
+  transition: box-shadow 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+chatsearchresultrow {
+  padding: 10px 12px;
+}
+
+chatsearchresults {
+  background-color: @window_bg_color;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px alpha(black, 0.08), 0 6px 20px alpha(black, 0.25);
+}
+
+chatsearchresults listbox {
+  background: transparent;
+}
+
+chatsearchresults listbox > row {
+  border-radius: 6px;
+}
+
+chatsearchresults listbox > row:hover {
+  background-color: alpha(currentColor, 0.06);
+}
+
+entry.search-field {
+  padding-right: 36px;
+}
+
 messagebubble:not(.outgoing):dir(ltr),
 messagebubble.outgoing:dir(rtl) {
   margin-right: 38px;

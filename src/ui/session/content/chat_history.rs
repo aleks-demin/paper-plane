@@ -14,7 +14,9 @@ use gtk::gio;
 use gtk::glib;
 use gtk::CompositeTemplate;
 
+use super::chat_search::ChatSearchNavigationSnapshot;
 use crate::expressions;
+use crate::i18n::gettext_f;
 use crate::model;
 use crate::ui;
 use crate::utils;
@@ -27,6 +29,10 @@ const INITIAL_MESSAGES: usize = 50;
 
 /// The maximum number of local requests made for the initial fill.
 const MAX_INITIAL_REQUESTS: usize = 6;
+
+/// The number of messages requested per chat search page while navigating
+/// between results.
+const SEARCH_PAGE_SIZE: i32 = 30;
 
 /// The delay, in milliseconds, before the viewed messages are sent to TDLib.
 /// Messages are accumulated in the meantime, so that scrolling doesn't issue
@@ -44,6 +50,17 @@ enum HistoryPosition {
         id: crate::types::MessageId,
         is_unread_anchor: bool,
     },
+}
+
+/// The active search navigation in the chat history.
+#[derive(Debug)]
+struct ChatSearchNavigation {
+    query: String,
+    /// Matching message ids in search result order, i.e. newest first.
+    message_ids: Vec<crate::types::MessageId>,
+    current_index: usize,
+    next_cursor: Option<String>,
+    total_count: i32,
 }
 
 mod imp {
@@ -75,6 +92,19 @@ mod imp {
         pub(super) is_auto_scrolling: Cell<bool>,
         pub(super) is_loading_messages: Cell<bool>,
         pub(super) sticky: Cell<bool>,
+        /// The message to highlight after jumping from search, or `0`.
+        pub(super) highlighted_message_id: Cell<i64>,
+        pub(super) highlight_source: RefCell<Option<glib::SourceId>>,
+        /// The target of an in-flight search jump, applied once the history
+        /// around it has been installed.
+        pub(super) pending_highlight: Cell<i64>,
+        pub(super) search_active: Cell<bool>,
+        pub(super) search_results_available: Cell<bool>,
+        pub(super) search_loading_results: Cell<bool>,
+        pub(super) search_debounce_source: RefCell<Option<glib::SourceId>>,
+        pub(super) search_navigation: RefCell<Option<ChatSearchNavigation>>,
+        pub(super) search_navigation_generation: Cell<u64>,
+        pub(super) search_loading_older: Cell<bool>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
         pub(super) view_messages_scheduled: Cell<bool>,
@@ -104,6 +134,22 @@ mod imp {
         pub(super) chat_action_bar: TemplateChild<ui::ChatActionBar>,
         #[template_child]
         pub(super) topic_bar: TemplateChild<ui::ForumTopicBar>,
+        #[template_child]
+        pub(super) search_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) menu_button: TemplateChild<gtk::MenuButton>,
+        #[template_child]
+        pub(super) search_entry: TemplateChild<gtk::Entry>,
+        #[template_child]
+        pub(super) search_clear_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) search_count_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) search_loading_spinner: TemplateChild<gtk::Spinner>,
+        #[template_child]
+        pub(super) search_results_backdrop: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) search_results: TemplateChild<ui::ChatSearchResults>,
     }
 
     #[glib::object_subclass]
@@ -120,6 +166,18 @@ mod imp {
             });
             klass.install_action("chat-history.scroll-down", None, move |widget, _, _| {
                 widget.handle_scroll_down();
+            });
+            klass.install_action("chat-history.search", None, move |widget, _, _| {
+                widget.begin_search();
+            });
+            klass.install_action("chat-history.search-close", None, move |widget, _, _| {
+                widget.close_search();
+            });
+            klass.install_action("chat-history.search-older", None, move |widget, _, _| {
+                widget.navigate_search_older();
+            });
+            klass.install_action("chat-history.search-newer", None, move |widget, _, _| {
+                widget.navigate_search_newer();
             });
             klass.install_action(
                 "chat-history.reply",
@@ -234,6 +292,9 @@ mod imp {
                     glib::ParamSpecBoolean::builder("sticky")
                         .read_only()
                         .build(),
+                    glib::ParamSpecInt64::builder("highlighted-message-id")
+                        .read_only()
+                        .build(),
                 ]
             })
         }
@@ -262,6 +323,7 @@ mod imp {
                 "chat" => obj.chat().to_value(),
                 "topic" => obj.topic().to_value(),
                 "sticky" => obj.sticky().to_value(),
+                "highlighted-message-id" => obj.highlighted_message_id().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -273,6 +335,110 @@ mod imp {
 
             obj.setup_expressions();
             obj.setup_signal_groups();
+            obj.action_set_enabled("chat-history.search", false);
+            obj.action_set_enabled("chat-history.search-older", false);
+            obj.action_set_enabled("chat-history.search-newer", false);
+            obj.action_set_enabled("chat-history.search-close", false);
+
+            self.search_entry.connect_changed(clone!(
+                #[weak]
+                obj,
+                move |_| obj.schedule_search()
+            ));
+            self.search_entry.connect_activate(clone!(
+                #[weak]
+                obj,
+                move |_| obj.show_search_results()
+            ));
+            self.search_clear_button.connect_clicked(clone!(
+                #[weak]
+                obj,
+                move |_| obj.clear_search_entry()
+            ));
+            let entry_click = gtk::GestureClick::new();
+            entry_click.set_propagation_phase(gtk::PropagationPhase::Capture);
+            entry_click.connect_released(clone!(
+                #[weak]
+                obj,
+                move |_, _, _, _| {
+                    if obj.imp().search_active.get() && !obj.imp().search_results.is_visible() {
+                        obj.show_search_results();
+                    }
+                }
+            ));
+            self.search_entry.add_controller(entry_click);
+
+            let backdrop_click = gtk::GestureClick::new();
+            backdrop_click.connect_pressed(clone!(
+                #[weak]
+                obj,
+                move |_, _, _, _| obj.hide_search_results()
+            ));
+            self.search_results_backdrop.add_controller(backdrop_click);
+
+            let chat_click = gtk::GestureClick::new();
+            chat_click.set_propagation_phase(gtk::PropagationPhase::Capture);
+            chat_click.connect_pressed(clone!(
+                #[weak]
+                obj,
+                move |_, _, _, _| obj.hide_search_results()
+            ));
+            self.scrolled_window.add_controller(chat_click);
+
+            self.search_results.connect_message_activated(clone!(
+                #[weak]
+                obj,
+                move |results, message_id| {
+                    if let Some(snapshot) = results.navigation_snapshot(message_id) {
+                        obj.start_search_navigation(snapshot);
+                    }
+                    obj.hide_search_results();
+                    obj.reveal_message(message_id);
+                    obj.imp().search_entry.grab_focus();
+                }
+            ));
+            self.search_results.connect_results_changed(clone!(
+                #[weak]
+                obj,
+                move |_, has_results| {
+                    obj.imp().search_results_available.set(has_results);
+                    if has_results && obj.imp().search_active.get() {
+                        obj.show_search_results();
+                    } else if !has_results {
+                        obj.hide_search_results();
+                    }
+                }
+            ));
+            self.search_results.connect_loading_changed(clone!(
+                #[weak]
+                obj,
+                move |_, loading| {
+                    obj.imp().search_loading_results.set(loading);
+                    obj.update_search_entry_ui();
+                }
+            ));
+
+            let key_controller = gtk::EventControllerKey::new();
+            key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+            key_controller.connect_key_pressed(clone!(
+                #[weak]
+                obj,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, key, _, _| {
+                    if key == gtk::gdk::Key::Escape && obj.imp().search_active.get() {
+                        if obj.imp().search_results.is_visible() {
+                            obj.hide_search_results();
+                        } else {
+                            obj.close_search();
+                        }
+                        glib::Propagation::Stop
+                    } else {
+                        glib::Propagation::Proceed
+                    }
+                }
+            ));
+            obj.add_controller(key_controller);
 
             self.topic_bar.connect_notify_local(
                 Some("selected-topic"),
@@ -398,6 +564,436 @@ impl ChatHistory {
             "title",
             Some(self),
         );
+    }
+
+    pub(crate) fn highlighted_message_id(&self) -> i64 {
+        self.imp().highlighted_message_id.get()
+    }
+
+    pub(crate) fn begin_search(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        if self.imp().model.borrow().is_none() {
+            return;
+        }
+
+        let imp = self.imp();
+        if imp.search_active.get() {
+            let query = imp.search_entry.text().to_string();
+            imp.search_results.start_query(&query);
+            self.show_search_results();
+            imp.search_entry.grab_focus();
+            return;
+        }
+
+        imp.search_active.set(true);
+        imp.search_results.set_channel(&chat, self.topic().as_ref());
+        self.clear_search_navigation();
+        imp.search_entry.set_text("");
+        self.cancel_search_debounce();
+        imp.search_results.start_query("");
+        self.update_search_navigation_ui();
+        imp.search_entry.grab_focus();
+    }
+
+    fn schedule_search(&self) {
+        let imp = self.imp();
+        if !imp.search_active.get() {
+            return;
+        }
+        self.update_search_entry_ui();
+        self.cancel_search_debounce();
+
+        let source_id = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(150),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || {
+                    obj.imp().search_debounce_source.replace(None);
+                    obj.on_search_changed();
+                }
+            ),
+        );
+        imp.search_debounce_source.replace(Some(source_id));
+    }
+
+    fn cancel_search_debounce(&self) {
+        if let Some(source_id) = self.imp().search_debounce_source.borrow_mut().take() {
+            source_id.remove();
+        }
+    }
+
+    fn clear_search_entry(&self) {
+        let imp = self.imp();
+        imp.search_entry.set_text("");
+        self.cancel_search_debounce();
+        self.on_search_changed();
+        imp.search_entry.grab_focus();
+    }
+
+    fn update_search_entry_ui(&self) {
+        let imp = self.imp();
+        let active = imp.search_active.get();
+        let loading = active && (imp.search_loading_results.get() || imp.search_loading_older.get());
+        imp.search_loading_spinner.set_visible(loading);
+        imp.search_clear_button
+            .set_visible(active && !loading && !imp.search_entry.text().is_empty());
+    }
+
+    fn on_search_changed(&self) {
+        let imp = self.imp();
+        if !imp.search_active.get() {
+            return;
+        }
+
+        let query = imp.search_entry.text().trim().to_string();
+        let clear_navigation = imp
+            .search_navigation
+            .borrow()
+            .as_ref()
+            .is_some_and(|navigation| navigation.query != query);
+        if clear_navigation {
+            self.clear_search_navigation();
+        }
+
+        imp.search_results.start_query(&query);
+        self.show_search_results();
+    }
+
+    fn show_search_results(&self) {
+        let imp = self.imp();
+        if !imp.search_active.get() || !imp.search_results_available.get() {
+            return;
+        }
+        imp.search_results_backdrop.set_visible(true);
+        imp.search_results.set_visible(true);
+    }
+
+    fn hide_search_results(&self) {
+        let imp = self.imp();
+        imp.search_results_backdrop.set_visible(false);
+        imp.search_results.set_visible(false);
+    }
+
+    fn close_search(&self) {
+        let imp = self.imp();
+        imp.search_active.set(false);
+        self.cancel_search_debounce();
+        self.clear_search_navigation();
+        self.hide_search_results();
+        imp.search_entry.set_text("");
+        imp.search_results.reset();
+        imp.pending_highlight.set(0);
+        self.clear_highlight();
+        self.update_search_navigation_ui();
+    }
+
+    /// Clears transient search-related state, e.g. when the chat or topic
+    /// changes.
+    fn reset_search_state(&self) {
+        self.action_set_enabled("chat-history.search", false);
+        self.close_search();
+    }
+
+    fn start_search_navigation(&self, snapshot: ChatSearchNavigationSnapshot) {
+        if snapshot.message_ids.is_empty() {
+            self.clear_search_navigation();
+            return;
+        }
+
+        let imp = self.imp();
+        let generation = imp.search_navigation_generation.get().wrapping_add(1);
+        imp.search_navigation_generation.set(generation);
+        imp.search_loading_older.set(false);
+        self.clear_highlight();
+
+        let current_index = snapshot
+            .current_index
+            .min(snapshot.message_ids.len().saturating_sub(1));
+        imp.search_navigation.replace(Some(ChatSearchNavigation {
+            query: snapshot.query,
+            message_ids: snapshot.message_ids,
+            current_index,
+            next_cursor: snapshot.next_cursor,
+            total_count: snapshot.total_count,
+        }));
+        self.update_search_navigation_ui();
+    }
+
+    fn clear_search_navigation(&self) {
+        let imp = self.imp();
+        let had_navigation = imp.search_navigation.borrow_mut().take().is_some();
+        if had_navigation {
+            let generation = imp.search_navigation_generation.get().wrapping_add(1);
+            imp.search_navigation_generation.set(generation);
+            imp.search_loading_older.set(false);
+            imp.pending_highlight.set(0);
+            self.clear_highlight();
+        }
+        self.update_search_navigation_ui();
+    }
+
+    fn update_search_navigation_ui(&self) {
+        let imp = self.imp();
+        if !imp.search_active.get() {
+            imp.title_stack.set_visible_child_name(if self.topic().is_some() {
+                "topic"
+            } else {
+                "chat"
+            });
+            imp.search_button.set_visible(true);
+            imp.menu_button.set_visible(true);
+            imp.search_results_backdrop.set_visible(false);
+            imp.search_results.set_visible(false);
+            self.update_search_entry_ui();
+            self.action_set_enabled("chat-history.search-older", false);
+            self.action_set_enabled("chat-history.search-newer", false);
+            self.action_set_enabled("chat-history.search-close", false);
+            return;
+        }
+
+        imp.title_stack.set_visible_child_name("search");
+        imp.search_button.set_visible(false);
+        imp.menu_button.set_visible(false);
+        self.action_set_enabled("chat-history.search-close", true);
+
+        let navigation = imp.search_navigation.borrow();
+        let Some(navigation) = navigation.as_ref() else {
+            imp.search_count_label.set_label("");
+            self.update_search_entry_ui();
+            self.action_set_enabled("chat-history.search-older", false);
+            self.action_set_enabled("chat-history.search-newer", false);
+            return;
+        };
+
+        let current = navigation.current_index + 1;
+        let current_text = current.to_string();
+        if navigation.total_count > 0 {
+            let total = navigation
+                .total_count
+                .max(navigation.message_ids.len() as i32);
+            let total_text = total.to_string();
+            let count_text = gettext_f(
+                "{current} of {total}",
+                &[("current", &current_text), ("total", &total_text)],
+            );
+            imp.search_count_label.set_label(&count_text);
+        } else {
+            imp.search_count_label.set_label(&current_text);
+        }
+
+        let loading_older = imp.search_loading_older.get();
+        let has_older = navigation.current_index + 1 < navigation.message_ids.len()
+            || navigation.next_cursor.is_some();
+        let has_newer = navigation.current_index > 0;
+        self.action_set_enabled("chat-history.search-older", has_older && !loading_older);
+        self.action_set_enabled("chat-history.search-newer", has_newer && !loading_older);
+        self.update_search_entry_ui();
+    }
+
+    pub(crate) fn search_older(&self) {
+        self.navigate_search_older();
+    }
+
+    pub(crate) fn search_newer(&self) {
+        self.navigate_search_newer();
+    }
+
+    fn navigate_search_older(&self) {
+        let imp = self.imp();
+        if imp.search_loading_older.get() || imp.search_navigation.borrow().is_none() {
+            return;
+        }
+        self.hide_search_results();
+        imp.search_entry.grab_focus();
+
+        let immediate_next = {
+            let navigation = imp.search_navigation.borrow();
+            navigation.as_ref().and_then(|navigation| {
+                (navigation.current_index + 1 < navigation.message_ids.len())
+                    .then_some(navigation.current_index + 1)
+            })
+        };
+        if let Some(index) = immediate_next {
+            self.move_search_to_index(index);
+            return;
+        }
+
+        let Some((query, cursor, generation)) = ({
+            let navigation = imp.search_navigation.borrow();
+            navigation.as_ref().and_then(|navigation| {
+                navigation.next_cursor.clone().map(|cursor| {
+                    (
+                        navigation.query.clone(),
+                        cursor,
+                        imp.search_navigation_generation.get(),
+                    )
+                })
+            })
+        }) else {
+            return;
+        };
+
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let topic = self.topic();
+
+        imp.search_loading_older.set(true);
+        self.update_search_navigation_ui();
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let result = chat
+                    .search_messages(
+                        &query,
+                        topic.as_ref(),
+                        Some(cursor.as_str()),
+                        SEARCH_PAGE_SIZE,
+                    )
+                    .await;
+
+                let imp = obj.imp();
+                if imp.search_navigation_generation.get() != generation {
+                    return;
+                }
+                imp.search_loading_older.set(false);
+
+                match result {
+                    Ok(page) => obj.apply_search_older_page(page),
+                    Err(error) => {
+                        log::warn!("Failed to load more search results: {error:?}");
+                        obj.update_search_navigation_ui();
+                        utils::show_toast(&obj, gettext("Couldn't load more search results"));
+                    }
+                }
+            }
+        ));
+    }
+
+    fn apply_search_older_page(&self, page: model::MessageSearchPage) {
+        let model::MessageSearchPage {
+            messages,
+            next_cursor,
+            total_count,
+        } = page;
+        let imp = self.imp();
+
+        let target = {
+            let mut navigation = imp.search_navigation.borrow_mut();
+            let Some(navigation) = navigation.as_mut() else {
+                return;
+            };
+
+            for message in messages {
+                let message_id = message.id();
+                if navigation.message_ids.contains(&message_id) {
+                    continue;
+                }
+                navigation.message_ids.push(message_id);
+            }
+
+            navigation.next_cursor = next_cursor;
+            if total_count > 0 {
+                navigation.total_count = total_count;
+            }
+
+            let next_index = navigation.current_index + 1;
+            if next_index < navigation.message_ids.len() {
+                navigation.current_index = next_index;
+                Some(navigation.message_ids[next_index])
+            } else {
+                None
+            }
+        };
+
+        self.update_search_navigation_ui();
+        if let Some(message_id) = target {
+            self.reveal_message(message_id);
+        }
+    }
+
+    fn navigate_search_newer(&self) {
+        let imp = self.imp();
+        if imp.search_loading_older.get() || imp.search_navigation.borrow().is_none() {
+            return;
+        }
+        self.hide_search_results();
+        imp.search_entry.grab_focus();
+
+        let previous_index = {
+            let navigation = imp.search_navigation.borrow();
+            navigation
+                .as_ref()
+                .and_then(|navigation| navigation.current_index.checked_sub(1))
+        };
+        if let Some(index) = previous_index {
+            self.move_search_to_index(index);
+        }
+    }
+
+    fn move_search_to_index(&self, index: usize) {
+        let imp = self.imp();
+        let target = {
+            let mut navigation = imp.search_navigation.borrow_mut();
+            let Some(navigation) = navigation.as_mut() else {
+                return;
+            };
+            if index >= navigation.message_ids.len() {
+                return;
+            }
+            navigation.current_index = index;
+            navigation.message_ids[index]
+        };
+
+        self.update_search_navigation_ui();
+        self.reveal_message(target);
+    }
+
+    fn highlight_message(&self, message_id: i64) {
+        const HIGHLIGHT_DURATION_MS: u64 = 2500;
+
+        let imp = self.imp();
+        if let Some(source_id) = imp.highlight_source.borrow_mut().take() {
+            source_id.remove();
+        }
+
+        imp.highlighted_message_id.set(message_id);
+        self.notify("highlighted-message-id");
+
+        if message_id == 0 {
+            return;
+        }
+
+        let source_id = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(HIGHLIGHT_DURATION_MS),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || {
+                    let imp = obj.imp();
+                    imp.highlight_source.replace(None);
+                    imp.highlighted_message_id.set(0);
+                    obj.notify("highlighted-message-id");
+                }
+            ),
+        );
+        imp.highlight_source.replace(Some(source_id));
+    }
+
+    fn clear_highlight(&self) {
+        let imp = self.imp();
+        if let Some(source_id) = imp.highlight_source.borrow_mut().take() {
+            source_id.remove();
+        }
+        if imp.highlighted_message_id.get() != 0 {
+            imp.highlighted_message_id.set(0);
+            self.notify("highlighted-message-id");
+        }
     }
 
     fn open_info_dialog(&self) {
@@ -809,6 +1405,9 @@ impl ChatHistory {
     fn clear_history_model(&self) {
         let imp = self.imp();
 
+        self.reset_search_state();
+        self.action_set_enabled("chat-history.search", false);
+
         if let Some((model, handler)) = imp.gap_handler.borrow_mut().take() {
             if let Some(model) = model.upgrade() {
                 model.disconnect(handler);
@@ -843,6 +1442,8 @@ impl ChatHistory {
         }
 
         let imp = self.imp();
+
+        self.reset_search_state();
 
         // A different chat has different topics.
         if self.topic().is_some() {
@@ -930,6 +1531,8 @@ impl ChatHistory {
         if old_topic.as_ref() == topic {
             return;
         }
+
+        self.reset_search_state();
 
         let imp = self.imp();
         imp.topic.set(topic);
@@ -1096,6 +1699,7 @@ impl ChatHistory {
         imp.list_view.set_model(Some(&selection));
 
         imp.model.replace(Some(model.clone()));
+        self.action_set_enabled("chat-history.search", true);
 
         let widget = self.clone();
         let handler = model.connect_gap_detected(clone!(
@@ -1318,6 +1922,13 @@ impl ChatHistory {
                     }
                 }
 
+                if installed {
+                    let pending_highlight = imp.pending_highlight.take();
+                    if pending_highlight != 0 {
+                        obj.highlight_message(pending_highlight);
+                    }
+                }
+
                 imp.is_loading_messages.set(false);
 
                 if installed {
@@ -1345,6 +1956,16 @@ impl ChatHistory {
     /// Shows the message with the specified id in the chat history, loading
     /// the messages around it instead of the whole history in between.
     fn jump_to_message(&self, message_id: i64) {
+        self.jump_to_message_with_highlight(message_id, false);
+    }
+
+    /// Shows the message with the specified id and briefly highlights it, e.g.
+    /// after it was selected in chat search.
+    fn reveal_message(&self, message_id: i64) {
+        self.jump_to_message_with_highlight(message_id, true);
+    }
+
+    fn jump_to_message_with_highlight(&self, message_id: i64, highlight: bool) {
         let Some(chat) = self.chat() else {
             return;
         };
@@ -1354,6 +1975,7 @@ impl ChatHistory {
         // Remember the position that is being jumped away from, so that the
         // scroll-down button can walk the jump history back.
         let imp = self.imp();
+        imp.pending_highlight.set(0);
 
         if let Some(current_model) = imp.model.borrow().as_ref().cloned() {
             // A history that was re-anchored at an already loaded message
@@ -1384,8 +2006,15 @@ impl ChatHistory {
                 imp.jump_anchor_seen.set(false);
                 current_model.set_anchor(message_id, false);
                 self.position_at_anchor(&current_model);
+                if highlight {
+                    self.highlight_message(message_id);
+                }
                 return;
             }
+        }
+
+        if highlight {
+            imp.pending_highlight.set(message_id);
         }
 
         let model =

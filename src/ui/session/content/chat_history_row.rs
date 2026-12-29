@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
+use glib::clone;
 use gtk::glib;
 
 use crate::model;
@@ -18,6 +19,8 @@ mod imp {
     pub(crate) struct ChatHistoryRow {
         /// An `ChatHistoryItem` or `SponsoredMessage`
         pub(super) item: RefCell<Option<glib::Object>>,
+        pub(super) highlight_handler:
+            RefCell<Option<(glib::WeakRef<ui::ChatHistory>, glib::SignalHandlerId)>>,
     }
 
     #[glib::object_subclass]
@@ -59,12 +62,14 @@ mod imp {
     impl WidgetImpl for ChatHistoryRow {
         fn map(&self) {
             self.parent_map();
+            self.obj().connect_highlight();
             self.perform_history_action(ui::ChatHistory::add_to_viewed_message_ids);
         }
 
         fn unmap(&self) {
-            self.parent_unmap();
             self.perform_history_action(ui::ChatHistory::remove_from_viewed_message_ids);
+            self.obj().disconnect_highlight();
+            self.parent_unmap();
         }
     }
     impl BinImpl for ChatHistoryRow {}
@@ -199,6 +204,79 @@ impl ChatHistoryRow {
 
         self.imp().item.replace(item);
         self.notify("item");
+        self.update_highlight();
+    }
+
+    fn connect_highlight(&self) {
+        let obj = self.clone();
+        let Some(chat_history) = obj
+            .ancestor(ui::ChatHistory::static_type())
+            .and_downcast::<ui::ChatHistory>()
+        else {
+            return;
+        };
+
+        if obj.imp().highlight_handler.borrow().is_some() {
+            return;
+        }
+
+        let handler_id = chat_history.connect_notify_local(
+            Some("highlighted-message-id"),
+            clone!(
+                #[weak]
+                obj,
+                move |_, _| obj.update_highlight()
+            ),
+        );
+        obj.imp()
+            .highlight_handler
+            .replace(Some((chat_history.downgrade(), handler_id)));
+        obj.update_highlight();
+    }
+
+    fn disconnect_highlight(&self) {
+        let handler = self.imp().highlight_handler.borrow_mut().take();
+        if let Some((chat_history, handler_id)) = handler {
+            if let Some(chat_history) = chat_history.upgrade() {
+                chat_history.disconnect(handler_id);
+            }
+        }
+    }
+
+    fn update_highlight(&self) {
+        let target = self
+            .ancestor(ui::ChatHistory::static_type())
+            .and_downcast::<ui::ChatHistory>()
+            .map(|history| history.highlighted_message_id())
+            .unwrap_or_default();
+
+        let highlighted = target != 0 && self.item_contains_message(target);
+        if let Some(child) = self
+            .child()
+            .and_then(|w| w.downcast::<ui::MessageRow>().ok())
+        {
+            child.set_search_highlighted(highlighted);
+        }
+    }
+
+    fn item_contains_message(&self, message_id: i64) -> bool {
+        let Some(item) = self.item() else {
+            return false;
+        };
+        let Some(item) = item.downcast_ref::<model::ChatHistoryItem>() else {
+            return false;
+        };
+        let model::ChatHistoryItemType::Message(message) = item.type_() else {
+            return false;
+        };
+
+        message.id() == message_id
+            || message.media_album().is_some_and(|album| {
+                album
+                    .messages()
+                    .iter()
+                    .any(|member| member.id() == message_id)
+            })
     }
 
     fn update_or_create_message_row(&self, message: glib::Object) {

@@ -2,6 +2,7 @@ mod chat_action_bar;
 mod chat_history;
 mod chat_history_row;
 mod chat_info_window;
+mod chat_search;
 mod event_row;
 pub(crate) mod forum_topics;
 mod media_viewer;
@@ -26,6 +27,7 @@ pub(crate) use self::chat_action_bar::ChatActionBar;
 pub(crate) use self::chat_history::ChatHistory;
 pub(crate) use self::chat_history_row::ChatHistoryRow;
 pub(crate) use self::chat_info_window::ChatInfoWindow;
+pub(crate) use self::chat_search::ChatSearchResults;
 pub(crate) use self::event_row::EventRow;
 pub(crate) use self::forum_topics::ForumTopicBar;
 pub(crate) use self::forum_topics::ForumTopicDialog;
@@ -225,6 +227,33 @@ impl Content {
             return;
         }
         self.imp().chat_history.handle_paste_action();
+    }
+
+    pub(crate) fn begin_chat_search(&self) -> bool {
+        let imp = self.imp();
+        let chat_history: gtk::Widget = imp.chat_history.clone().upcast();
+        if imp.stack.visible_child().as_ref() == Some(&chat_history) {
+            imp.chat_history.begin_search();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn search_older_result(&self) {
+        let imp = self.imp();
+        let chat_history: gtk::Widget = imp.chat_history.clone().upcast();
+        if imp.stack.visible_child().as_ref() == Some(&chat_history) {
+            imp.chat_history.search_older();
+        }
+    }
+
+    pub(crate) fn search_newer_result(&self) {
+        let imp = self.imp();
+        let chat_history: gtk::Widget = imp.chat_history.clone().upcast();
+        if imp.stack.visible_child().as_ref() == Some(&chat_history) {
+            imp.chat_history.search_newer();
+        }
     }
 
     pub(crate) fn chat(&self) -> Option<model::Chat> {

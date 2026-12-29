@@ -26,6 +26,7 @@ pub(crate) use self::content::ChatActionBar;
 pub(crate) use self::content::ChatHistory;
 pub(crate) use self::content::ChatHistoryRow;
 pub(crate) use self::content::ChatInfoWindow;
+pub(crate) use self::content::ChatSearchResults;
 pub(crate) use self::content::Content;
 pub(crate) use self::content::EventRow;
 pub(crate) use self::content::ForumTopicBar;
@@ -139,6 +140,33 @@ mod imp {
             );
             klass.install_action("session.begin-chats-search", None, |widget, _, _| {
                 widget.begin_chats_search();
+            });
+
+            klass.add_binding_action(
+                gdk::Key::f,
+                gdk::ModifierType::CONTROL_MASK,
+                "session.begin-chat-search",
+            );
+            klass.install_action("session.begin-chat-search", None, |widget, _, _| {
+                widget.begin_chat_search();
+            });
+
+            klass.add_binding_action(
+                gdk::Key::g,
+                gdk::ModifierType::CONTROL_MASK,
+                "session.search-older-result",
+            );
+            klass.install_action("session.search-older-result", None, |widget, _, _| {
+                widget.search_older_result();
+            });
+
+            klass.add_binding_action(
+                gdk::Key::g,
+                gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
+                "session.search-newer-result",
+            );
+            klass.install_action("session.search-newer-result", None, |widget, _, _| {
+                widget.search_newer_result();
             });
 
             klass.add_binding_action(
@@ -334,5 +362,26 @@ impl Session {
         let imp = self.imp();
         imp.split_view.set_show_content(false);
         imp.sidebar.begin_chats_search();
+    }
+
+    fn begin_chat_search(&self) {
+        let imp = self.imp();
+        if imp.split_view.shows_content() {
+            imp.content.begin_chat_search();
+        }
+    }
+
+    fn search_older_result(&self) {
+        let imp = self.imp();
+        if imp.split_view.shows_content() {
+            imp.content.search_older_result();
+        }
+    }
+
+    fn search_newer_result(&self) {
+        let imp = self.imp();
+        if imp.split_view.shows_content() {
+            imp.content.search_newer_result();
+        }
     }
 }
