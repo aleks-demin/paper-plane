@@ -40,17 +40,17 @@ mod imp {
         /// The low-resolution preview decoded from the minithumbnail, used
         /// while the high-resolution thumbnail is not downloaded.
         pub(super) preview: RefCell<Option<gdk::Texture>>,
-        /// The high-resolution thumbnail, if any. The thumbnail is downloaded
-        /// on show and used as a higher-quality preview once it is ready.
-        pub(super) thumbnail: RefCell<Option<tdlib::types::Thumbnail>>,
+        /// The shared file model of the high-resolution thumbnail, if any.
+        pub(super) thumbnail_file: RefCell<Option<model::File>>,
+        /// The session the thumbnail belongs to.
+        pub(super) session: glib::WeakRef<model::ClientStateSession>,
+        /// The handler connected to the thumbnail file's status.
+        pub(super) thumbnail_handler_id: RefCell<Option<glib::SignalHandlerId>>,
         /// The decoded high-resolution thumbnail, if it has been loaded.
         pub(super) thumbnail_texture: RefCell<Option<gdk::Texture>>,
         /// Whether the preview is shown fully over a blurred backdrop instead
         /// of being cropped to fill the tile.
         pub(super) fit_mode: Cell<bool>,
-        /// The file id of the thumbnail that should be downloaded once the
-        /// widget is shown, or 0 if there is none.
-        pub(super) pending_thumbnail_file_id: Cell<i32>,
         /// Incremented every time new media is set, used to discard the
         /// results of asynchronous operations that became out-of-date.
         pub(super) generation: Cell<u64>,
@@ -114,9 +114,8 @@ impl MediaThumbnail {
 
         imp.generation.set(imp.generation.get() + 1);
         imp.preview.borrow_mut().take();
-        imp.thumbnail.borrow_mut().take();
+        self.disconnect_thumbnail_file();
         imp.thumbnail_texture.borrow_mut().take();
-        imp.pending_thumbnail_file_id.set(0);
         self.apply_display_state();
     }
 
@@ -215,141 +214,75 @@ impl MediaThumbnail {
         self.imp().picture.set_max_height(max_height);
     }
 
-    /// Stores the high-resolution thumbnail, if any, so that a higher-quality
-    /// preview can be shown once it is downloaded.
-    pub(crate) fn set_thumbnail(&self, thumbnail: Option<&tdlib::types::Thumbnail>) {
+    /// Binds the high-resolution thumbnail file, if any, to its shared model.
+    ///
+    /// The decoded thumbnail is kept while the file is available and falls
+    /// back to the low-resolution preview if TDLib removes the cached file,
+    /// for example when the cache is cleared.
+    pub(crate) fn set_thumbnail(
+        &self,
+        session: &model::ClientStateSession,
+        thumbnail: Option<&tdlib::types::Thumbnail>,
+    ) {
         let imp = self.imp();
 
-        *imp.thumbnail.borrow_mut() = thumbnail.cloned();
-        imp.thumbnail_texture.borrow_mut().take();
-        imp.pending_thumbnail_file_id.set(
-            thumbnail
-                .filter(|t| !t.file.local.is_downloading_completed)
-                .map(|t| t.file.id)
-                .unwrap_or(0),
-        );
-        self.apply_display_state();
-    }
+        self.disconnect_thumbnail_file();
+        imp.session.set(Some(session));
 
-    /// Increments the generation counter, used to discard the results of
-    /// asynchronous operations that became out-of-date.
-    pub(crate) fn bump_generation(&self) {
-        let imp = self.imp();
-        imp.generation.set(imp.generation.get() + 1);
-    }
-
-    /// Shows the thumbnail as a higher-quality preview if it has been
-    /// downloaded and decoded, falling back to the minithumbnail preview.
-    pub(crate) fn try_show_thumbnail(&self) {
-        let imp = self.imp();
-
-        let thumbnail_ref = imp.thumbnail.borrow();
-        let Some(thumbnail) = thumbnail_ref.as_ref() else {
-            self.show_preview();
+        let Some(thumbnail) = thumbnail else {
+            imp.generation.set(imp.generation.get() + 1);
+            imp.thumbnail_texture.borrow_mut().take();
+            self.apply_display_state();
             return;
         };
 
-        if !thumbnail.file.local.is_downloading_completed {
-            self.show_preview();
-            return;
-        }
-
-        let generation = imp.generation.get();
-        let path = thumbnail.file.local.path.clone();
-        drop(thumbnail_ref);
-
-        utils::spawn(clone!(
+        let file = session.file(&thumbnail.file);
+        let handler_id = file.connect_status_notify(clone!(
             #[weak(rename_to = obj)]
             self,
-            async move {
-                let result = gio::spawn_blocking(move || gdk::Texture::from_filename(&path))
-                    .await
-                    .unwrap();
-
-                if obj.imp().generation.get() != generation {
-                    return;
-                }
-
-                match result {
-                    Ok(texture) => {
-                        obj.show_thumbnail_texture(Some(&texture));
-                    }
-                    Err(e) => {
-                        log::warn!("Error decoding a thumbnail: {e:?}");
-                        obj.show_thumbnail_texture(None);
-                    }
-                }
+            move |_| {
+                obj.sync_thumbnail_from_file();
             }
         ));
+        imp.thumbnail_file.replace(Some(file));
+        imp.thumbnail_handler_id.replace(Some(handler_id));
+
+        self.sync_thumbnail_from_file();
     }
 
-    /// Shows the thumbnail as a higher-quality preview if it has been
-    /// downloaded and decoded, falling back to the minithumbnail preview.
-    fn show_thumbnail_texture(&self, texture: Option<&gdk::Texture>) {
-        *self.imp().thumbnail_texture.borrow_mut() = texture.cloned();
-        self.apply_display_state();
+    fn disconnect_thumbnail_file(&self) {
+        let imp = self.imp();
+        if let Some(file) = imp.thumbnail_file.borrow_mut().take() {
+            if let Some(handler_id) = imp.thumbnail_handler_id.borrow_mut().take() {
+                file.disconnect(handler_id);
+            }
+        }
+        imp.session.set(None);
     }
 
-    /// Downloads the thumbnail, if the widget is shown, a thumbnail is pending
-    /// and the auto-download settings allow it.
-    ///
-    /// This is called when the widget is mapped, so that thumbnails that are
-    /// only scrolled past are not downloaded. The thumbnail is decoded on a
-    /// worker thread, in the same way as photos.
-    ///
-    /// The thumbnail download is governed by the photo download settings, in
-    /// contrast to the media file itself, which is governed by its own
-    /// settings.
-    pub(crate) fn maybe_download_thumbnail(&self, session: &model::ClientStateSession) {
+    /// Reconciles the displayed thumbnail with the current state of its file.
+    fn sync_thumbnail_from_file(&self) {
         let imp = self.imp();
 
-        if !self.is_mapped() || imp.pending_thumbnail_file_id.get() == 0 {
-            return;
-        }
+        imp.generation.set(imp.generation.get() + 1);
+        imp.thumbnail_texture.borrow_mut().take();
 
-        let Some(thumbnail) = imp.thumbnail.borrow().as_ref().cloned() else {
+        let Some(file) = imp.thumbnail_file.borrow().clone() else {
+            self.show_preview();
             return;
         };
 
-        let size = thumbnail.file.size.max(thumbnail.file.expected_size) as u64;
-        if !session
-            .media_manager()
-            .should_auto_download(MediaType::Photo, size)
-        {
-            return;
-        }
+        if file.status() == model::FileStatus::Downloaded {
+            let Some(path) = file.path().map(|path| path.to_string()) else {
+                self.show_preview();
+                return;
+            };
 
-        let file_id = imp.pending_thumbnail_file_id.take();
-        let generation = imp.generation.get();
-
-        utils::spawn(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            #[weak]
-            session,
-            async move {
-                if let Ok(file) = session.download_file(file_id).await {
-                    if obj.imp().generation.get() != generation {
-                        // New media was set while the thumbnail was
-                        // being downloaded; discard the result.
-                        return;
-                    }
-
-                    if let Some(thumbnail) = obj.imp().thumbnail.borrow_mut().as_mut() {
-                        thumbnail.file = file;
-                    }
-
-                    let path = obj
-                        .imp()
-                        .thumbnail
-                        .borrow()
-                        .as_ref()
-                        .map(|t| t.file.local.path.clone());
-
-                    let Some(path) = path else {
-                        return;
-                    };
-
+            let generation = imp.generation.get();
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                async move {
                     let result = gio::spawn_blocking(move || gdk::Texture::from_filename(&path))
                         .await
                         .unwrap();
@@ -368,7 +301,64 @@ impl MediaThumbnail {
                         }
                     }
                 }
-            }
-        ));
+            ));
+        } else {
+            self.show_preview();
+        }
+    }
+
+    /// Increments the generation counter, used to discard the results of
+    /// asynchronous operations that became out-of-date.
+    pub(crate) fn bump_generation(&self) {
+        let imp = self.imp();
+        imp.generation.set(imp.generation.get() + 1);
+    }
+
+    /// Reapplies the best available preview or thumbnail.
+    pub(crate) fn try_show_thumbnail(&self) {
+        self.apply_display_state();
+    }
+
+    /// Shows the thumbnail as a higher-quality preview if it has been
+    /// downloaded and decoded, falling back to the minithumbnail preview.
+    fn show_thumbnail_texture(&self, texture: Option<&gdk::Texture>) {
+        *self.imp().thumbnail_texture.borrow_mut() = texture.cloned();
+        self.apply_display_state();
+    }
+
+    /// Downloads the thumbnail, if the widget is shown, the thumbnail is not
+    /// available and the auto-download settings allow it.
+    ///
+    /// This is called when the widget is mapped, so that thumbnails that are
+    /// only scrolled past are not downloaded.
+    ///
+    /// The thumbnail download is governed by the photo download settings, in
+    /// contrast to the media file itself, which is governed by its own
+    /// settings.
+    pub(crate) fn maybe_download_thumbnail(&self) {
+        let imp = self.imp();
+
+        if !self.is_mapped() {
+            return;
+        }
+
+        let Some(file) = imp.thumbnail_file.borrow().clone() else {
+            return;
+        };
+        if file.status() != model::FileStatus::CanBeDownloaded {
+            return;
+        }
+
+        let Some(session) = imp.session.upgrade() else {
+            return;
+        };
+        if !session
+            .media_manager()
+            .should_auto_download(MediaType::Photo, file.size())
+        {
+            return;
+        }
+
+        session.media_manager().download_file(file.id());
     }
 }

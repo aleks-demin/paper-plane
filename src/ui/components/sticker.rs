@@ -12,18 +12,20 @@ use crate::model;
 use crate::ui::WebmAnimation;
 use crate::utils;
 
-/// A sticker that should be downloaded once the widget is shown.
-struct PendingDownload {
-    sticker: tdlib::types::Sticker,
+/// The data needed to display a sticker once its file is available.
+#[derive(Clone)]
+struct StickerBinding {
     looped: bool,
+    format: tdlib::enums::StickerFormat,
+    thumbnail: Option<tdlib::types::Thumbnail>,
     session: model::ClientStateSession,
 }
 
-impl std::fmt::Debug for PendingDownload {
+impl std::fmt::Debug for StickerBinding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PendingDownload")
-            .field("sticker", &self.sticker.sticker.id)
+        f.debug_struct("StickerBinding")
             .field("looped", &self.looped)
+            .field("format", &self.format)
             .finish_non_exhaustive()
     }
 }
@@ -37,9 +39,13 @@ mod imp {
         pub(super) file_id: Cell<i32>,
         pub(super) aspect_ratio: Cell<f64>,
         pub(super) child: RefCell<Option<gtk::Widget>>,
-        /// The sticker to download when the widget is shown, so that stickers
-        /// that are only scrolled past are not downloaded.
-        pub(super) pending_download: RefCell<Option<super::PendingDownload>>,
+        /// The shared file model of the current sticker.
+        pub(super) file: RefCell<Option<model::File>>,
+        pub(super) file_handler_id: RefCell<Option<glib::SignalHandlerId>>,
+        pub(super) binding: RefCell<Option<super::StickerBinding>>,
+        /// Incremented whenever the sticker is replaced or its file becomes
+        /// unavailable, to discard results of out-of-date asynchronous loads.
+        pub(super) generation: Cell<u64>,
 
         #[property(get, set = Self::set_longer_side_size)]
         pub(super) longer_side_size: Cell<i32>,
@@ -132,7 +138,9 @@ impl Sticker {
     pub(crate) fn reset(&self) {
         let imp = self.imp();
         imp.file_id.set(0);
-        *imp.pending_download.borrow_mut() = None;
+        imp.generation.set(imp.generation.get() + 1);
+        self.disconnect_file();
+        *imp.binding.borrow_mut() = None;
         self.set_child(None);
     }
 
@@ -150,75 +158,101 @@ impl Sticker {
         }
 
         // TODO: draw sticker outline with cairo
+        self.disconnect_file();
+        imp.generation.set(imp.generation.get() + 1);
         self.set_child(None);
 
         let aspect_ratio = sticker.width as f64 / sticker.height as f64;
         imp.aspect_ratio.set(aspect_ratio);
 
-        if sticker.sticker.local.is_downloading_completed {
-            let format = sticker.format;
+        let file = session.file(&sticker.sticker);
+        let handler_id = file.connect_status_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                obj.sync_sticker_from_file();
+            }
+        ));
+        imp.file.replace(Some(file));
+        imp.file_handler_id.replace(Some(handler_id));
+        imp.binding.replace(Some(StickerBinding {
+            looped,
+            format: sticker.format,
+            thumbnail: sticker.thumbnail,
+            session,
+        }));
+
+        self.sync_sticker_from_file();
+        if self.is_mapped() {
+            self.maybe_start_download();
+        }
+    }
+
+    fn disconnect_file(&self) {
+        let imp = self.imp();
+        if let Some(file) = imp.file.borrow_mut().take() {
+            if let Some(handler_id) = imp.file_handler_id.borrow_mut().take() {
+                file.disconnect(handler_id);
+            }
+        }
+    }
+
+    /// Updates the displayed sticker according to its shared file state.
+    fn sync_sticker_from_file(&self) {
+        let imp = self.imp();
+        let Some(file) = imp.file.borrow().clone() else {
+            return;
+        };
+
+        if file.status() == model::FileStatus::Downloaded {
+            if imp.child.borrow().is_some() {
+                return;
+            }
+            let Some(path) = file.path().map(|path| path.to_string()) else {
+                return;
+            };
+            let Some(binding) = imp.binding.borrow().clone() else {
+                return;
+            };
+            let generation = imp.generation.get();
 
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
                 self,
                 async move {
-                    obj.load_sticker(
-                        sticker.sticker.local.path,
-                        file_id,
-                        looped,
-                        format,
-                        session.clone(),
-                        sticker.thumbnail.clone(),
-                    )
-                    .await;
+                    obj.load_sticker(path, file.id(), generation, binding)
+                        .await;
                 }
             ));
         } else {
-            // The download is started when the widget is shown.
-            *imp.pending_download.borrow_mut() = Some(PendingDownload {
-                sticker,
-                looped,
-                session,
-            });
-            self.maybe_start_download();
+            imp.generation.set(imp.generation.get() + 1);
+            self.set_child(None);
         }
     }
 
-    /// Downloads the pending sticker, if the widget is shown.
+    /// Requests the download of the sticker when the widget is shown.
     fn maybe_start_download(&self) {
-        let imp = self.imp();
-
         if !self.is_mapped() {
             return;
         }
 
-        let Some(pending) = imp.pending_download.borrow_mut().take() else {
+        let imp = self.imp();
+        let Some(file) = imp.file.borrow().clone() else {
+            return;
+        };
+        if file.status() != model::FileStatus::CanBeDownloaded {
+            return;
+        }
+        let Some(session) = imp
+            .binding
+            .borrow()
+            .as_ref()
+            .map(|binding| binding.session.clone())
+        else {
             return;
         };
 
-        let file_id = pending.sticker.sticker.id;
-        let is_completed = pending.sticker.sticker.local.is_downloading_completed;
-        let path = pending.sticker.sticker.local.path.clone();
-        let format = pending.sticker.format;
-        let looped = pending.looped;
-        let session = pending.session;
-        let thumbnail = pending.sticker.thumbnail.clone();
-
-        // The file may have been downloaded in the meantime, e.g. by another
-        // widget showing the same sticker.
-        utils::spawn(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            async move {
-                if is_completed {
-                    obj.load_sticker(path, file_id, looped, format, session.clone(), thumbnail)
-                        .await;
-                } else {
-                    obj.download_sticker(file_id, &session, looped, format, thumbnail)
-                        .await;
-                }
-            }
-        ));
+        session.media_manager().download_file(file.id());
     }
 
     pub(crate) fn play_animation(&self) {
@@ -235,42 +269,15 @@ impl Sticker {
         }
     }
 
-    async fn download_sticker(
-        &self,
-        file_id: i32,
-        session: &model::ClientStateSession,
-        looped: bool,
-        format: tdlib::enums::StickerFormat,
-        thumbnail: Option<tdlib::types::Thumbnail>,
-    ) {
-        match session.download_file(file_id).await {
-            Ok(file) => {
-                self.load_sticker(
-                    file.local.path,
-                    file_id,
-                    looped,
-                    format,
-                    session.clone(),
-                    thumbnail,
-                )
-                .await;
-            }
-            Err(e) => {
-                log::warn!("Failed to download a sticker: {e:?}");
-            }
-        }
-    }
-
     async fn load_sticker(
         &self,
         path: String,
         file_id: i32,
-        looped: bool,
-        format: tdlib::enums::StickerFormat,
-        session: model::ClientStateSession,
-        thumbnail: Option<tdlib::types::Thumbnail>,
+        generation: u64,
+        binding: StickerBinding,
     ) {
-        let widget: gtk::Widget = match format {
+        let looped = binding.looped;
+        let widget: gtk::Widget = match binding.format {
             tdlib::enums::StickerFormat::Tgs => {
                 let animation = rlt::Animation::from_filename(&path);
                 animation.set_loop(looped);
@@ -280,6 +287,8 @@ impl Sticker {
             }
             tdlib::enums::StickerFormat::Webm => {
                 let animation = WebmAnimation::new(&path, looped);
+                let thumbnail = binding.thumbnail.clone();
+                let session = binding.session.clone();
                 animation.connect_error(clone!(
                     #[weak(rename_to = obj)]
                     self,
@@ -306,8 +315,8 @@ impl Sticker {
             }
         };
 
-        // Skip if widget was recycled by ListView
-        if self.imp().file_id.get() == file_id {
+        // Skip if widget was recycled or the file became unavailable.
+        if self.imp().file_id.get() == file_id && self.imp().generation.get() == generation {
             self.set_child(Some(widget));
         }
     }
@@ -327,15 +336,11 @@ impl Sticker {
             #[weak(rename_to = obj)]
             self,
             async move {
-                let path = if thumbnail.file.local.is_downloading_completed {
-                    thumbnail.file.local.path
-                } else {
-                    match session.download_file(thumbnail.file.id).await {
-                        Ok(file) => file.local.path,
-                        Err(e) => {
-                            log::warn!("Failed to download a sticker thumbnail: {e:?}");
-                            return;
-                        }
+                let path = match session.download_file(thumbnail.file.id).await {
+                    Ok(file) => file.local.path,
+                    Err(e) => {
+                        log::warn!("Failed to download a sticker thumbnail: {e:?}");
+                        return;
                     }
                 };
 

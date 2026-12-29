@@ -36,6 +36,8 @@ mod imp {
         pub(super) play_when_downloaded: Cell<bool>,
         /// The shared playback engine used to play the voice note.
         pub(super) playback: RefCell<Option<playback_manager::PlaybackManager>>,
+        /// The path of the file currently bound to the playback engine.
+        pub(super) playback_path: RefCell<Option<glib::GString>>,
         pub(super) loader: MediaLoader,
         #[template_child]
         pub(super) waveform: TemplateChild<ui::Waveform>,
@@ -252,12 +254,35 @@ impl MessageVoiceNote {
             }
             // Uploads are driven by the sender side, so there is nothing to
             // react to.
-            FileStatus::Uploading(_) => imp.download_button.set_visible(false),
+            FileStatus::Uploading(_) => {
+                self.stop_playback();
+                imp.download_button.set_visible(false);
+            }
             _ => {
+                self.stop_playback();
                 imp.download_button.set_visible(true);
                 imp.download_button.set_status(status);
             }
         }
+    }
+
+    /// Stops the playback if it is using the file of this row.
+    fn stop_playback(&self) {
+        let imp = self.imp();
+        let Some(manager) = imp.playback.borrow().clone() else {
+            return;
+        };
+        if imp
+            .playback_path
+            .borrow()
+            .as_ref()
+            .is_some_and(|path| manager.is_current(path))
+        {
+            manager.stop();
+        }
+        imp.playback.replace(None);
+        imp.playback_path.replace(None);
+        self.reset_playback_ui();
     }
 
     fn handle_click(&self) {
@@ -292,6 +317,7 @@ impl MessageVoiceNote {
         };
 
         *imp.playback.borrow_mut() = Some(manager.clone());
+        imp.playback_path.replace(Some(path.clone()));
 
         if manager.is_current(&path) {
             manager.toggle_pause();

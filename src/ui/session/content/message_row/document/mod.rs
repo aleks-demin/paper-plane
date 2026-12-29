@@ -1,6 +1,5 @@
 mod status_indicator;
 
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
@@ -13,7 +12,7 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 pub(crate) use self::status_indicator::StatusIndicator;
-pub(crate) use super::file_status::FileStatus;
+pub(crate) use super::FileStatus;
 use crate::model;
 use crate::model::MediaType;
 use crate::rich_text;
@@ -32,9 +31,11 @@ mod imp {
         pub(super) click_handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) loader_handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) message: glib::WeakRef<model::Message>,
-        /// The file id of the thumbnail that should be downloaded once the
-        /// widget is shown, or 0 if there is none.
-        pub(super) pending_thumbnail_file_id: Cell<i32>,
+        /// The shared model of the thumbnail file, if any.
+        pub(super) thumbnail_file: RefCell<Option<model::File>>,
+        pub(super) thumbnail_handler_id: RefCell<Option<glib::SignalHandlerId>>,
+        /// The low-resolution thumbnail shown while the file is unavailable.
+        pub(super) thumbnail_placeholder: RefCell<Option<gdk::Texture>>,
         pub(super) loader: super::super::MediaLoader,
         #[template_child]
         pub(super) file_box: TemplateChild<gtk::Box>,
@@ -108,6 +109,7 @@ mod imp {
             if let Some(handler_id) = self.loader_handler_id.borrow_mut().take() {
                 self.loader.disconnect(handler_id);
             }
+            self.obj().disconnect_thumbnail_file();
             utils::unparent_children(&*self.obj());
         }
     }
@@ -169,49 +171,70 @@ impl ui::MessageBodyExt for MessageDocument {
                 old_message.disconnect(handler_id);
             }
         }
-        imp.pending_thumbnail_file_id.set(0);
+        self.disconnect_thumbnail_file();
+        imp.thumbnail_placeholder.borrow_mut().take();
         self.disconnect_click_handler();
         imp.message.set(None);
     }
 }
 
 impl MessageDocument {
-    /// Downloads the pending thumbnail, if the widget is shown.
+    /// Requests the thumbnail download, if the widget is shown, the thumbnail
+    /// is unavailable and the auto-download settings allow it.
     fn maybe_download_thumbnail(&self) {
         let imp = self.imp();
 
-        if !self.is_mapped() || imp.pending_thumbnail_file_id.get() == 0 {
+        if !self.is_mapped() {
             return;
         }
 
-        let file_id = imp.pending_thumbnail_file_id.take();
+        let Some(file) = imp.thumbnail_file.borrow().clone() else {
+            return;
+        };
+        if file.status() != model::FileStatus::CanBeDownloaded {
+            return;
+        }
 
         let Some(message) = imp.message.upgrade() else {
             return;
         };
         let session = message.chat_().session_();
-        let message_id = message.id();
+        if session
+            .media_manager()
+            .should_auto_download(MediaType::Photo, file.size())
+        {
+            session.media_manager().download_file(file.id());
+        }
+    }
 
-        utils::spawn(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            #[weak]
-            session,
-            async move {
-                if let Ok(file) = session.download_file(file_id).await {
-                    if obj
-                        .imp()
-                        .message
-                        .upgrade()
-                        .is_some_and(|message| message.id() == message_id)
-                    {
-                        obj.imp()
-                            .file_thumbnail_picture
-                            .set_filename(Some(file.local.path.as_str()));
-                    }
-                }
+    fn disconnect_thumbnail_file(&self) {
+        let imp = self.imp();
+        if let Some(file) = imp.thumbnail_file.borrow_mut().take() {
+            if let Some(handler_id) = imp.thumbnail_handler_id.borrow_mut().take() {
+                file.disconnect(handler_id);
             }
-        ));
+        }
+    }
+
+    fn sync_document_thumbnail(&self) {
+        let imp = self.imp();
+        let Some(file) = imp.thumbnail_file.borrow().clone() else {
+            return;
+        };
+
+        if file.status() == model::FileStatus::Downloaded {
+            if let Some(path) = file.path() {
+                imp.file_thumbnail_picture.set_filename(Some(path.as_str()));
+                imp.file_thumbnail_picture.set_blurred(false);
+                return;
+            }
+        }
+
+        let placeholder = imp.thumbnail_placeholder.borrow().clone();
+        imp.file_thumbnail_picture
+            .set_paintable(placeholder.as_ref());
+        imp.file_thumbnail_picture
+            .set_blurred(placeholder.is_some());
     }
 
     fn update_document(&self, message: &model::Message) {
@@ -338,31 +361,40 @@ impl MessageDocument {
         }
     }
 
+    /// Binds the document thumbnail to its shared file model.
     fn try_load_thumbnail(&self, message: &model::Message) {
+        let imp = self.imp();
+
+        self.disconnect_thumbnail_file();
+        imp.thumbnail_placeholder.borrow_mut().take();
+
         if let tdlib::enums::MessageContent::MessageDocument(data) = message.content().0 {
-            let imp = self.imp();
             if let Some(thumbnail) = data.document.thumbnail {
                 imp.status_indicator.set_masked(false);
                 imp.file_thumbnail_picture.set_visible(true);
                 imp.file_box.add_css_class("with-thumbnail");
-                if thumbnail.file.local.is_downloading_completed {
-                    imp.file_thumbnail_picture
-                        .set_filename(Some(thumbnail.file.local.path.as_str()));
-                } else {
-                    if let Some(minithumbnail) = data.document.minithumbnail {
-                        let minithumbnail = gdk::Texture::from_bytes(&glib::Bytes::from_owned(
-                            glib::base64_decode(&minithumbnail.data),
-                        ))
-                        .unwrap();
-                        imp.file_thumbnail_picture
-                            .set_paintable(Some(&minithumbnail));
-                        imp.file_thumbnail_picture.set_blurred(true);
-                    }
 
-                    // The thumbnail is downloaded when the widget is shown, so
-                    // that thumbnails that are only scrolled past are not
-                    // downloaded.
-                    imp.pending_thumbnail_file_id.set(thumbnail.file.id);
+                if let Some(minithumbnail) = data.document.minithumbnail {
+                    let placeholder = gdk::Texture::from_bytes(&glib::Bytes::from_owned(
+                        glib::base64_decode(&minithumbnail.data),
+                    ))
+                    .ok();
+                    imp.thumbnail_placeholder.replace(placeholder);
+                }
+
+                let file = message.chat_().session_().file(&thumbnail.file);
+                let handler_id = file.connect_status_notify(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_| {
+                        obj.sync_document_thumbnail();
+                    }
+                ));
+                imp.thumbnail_file.replace(Some(file));
+                imp.thumbnail_handler_id.replace(Some(handler_id));
+
+                self.sync_document_thumbnail();
+                if self.is_mapped() {
                     self.maybe_download_thumbnail();
                 }
             } else {

@@ -205,9 +205,7 @@ mod imp {
             imp.loader.maybe_start_auto_download();
 
             if imp.kind.get() == MediaKind::Video {
-                if let Some(session) = imp.loader.session() {
-                    imp.thumbnail.maybe_download_thumbnail(&session);
-                }
+                imp.thumbnail.maybe_download_thumbnail();
                 obj.try_show_thumbnail();
             }
         }
@@ -369,7 +367,8 @@ impl MediaTile {
         imp.thumbnail.bump_generation();
         self.reset_to_preview();
         imp.thumbnail.set_preview(video.minithumbnail.as_ref());
-        imp.thumbnail.set_thumbnail(video.thumbnail.as_ref());
+        imp.thumbnail
+            .set_thumbnail(session, video.thumbnail.as_ref());
         self.apply_fit_mode();
 
         imp.loader.bind(session, MediaType::Video, &video.video);
@@ -379,7 +378,7 @@ impl MediaTile {
         // started right away instead of waiting for the next mapping.
         if self.is_mapped() {
             imp.loader.maybe_start_auto_download();
-            imp.thumbnail.maybe_download_thumbnail(session);
+            imp.thumbnail.maybe_download_thumbnail();
             self.try_show_thumbnail();
         }
     }
@@ -423,7 +422,7 @@ impl MediaTile {
         self.reset_to_preview();
 
         imp.thumbnail.set_preview(photo.minithumbnail.as_ref());
-        imp.thumbnail.set_thumbnail(None);
+        imp.thumbnail.set_thumbnail(session, None);
         self.apply_fit_mode();
 
         imp.loader

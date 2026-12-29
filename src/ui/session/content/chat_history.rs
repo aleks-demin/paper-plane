@@ -58,7 +58,6 @@ mod imp {
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) supergroup_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) topic_signal_group: OnceCell<glib::SignalGroup>,
-        pub(super) message_menu: OnceCell<gtk::PopoverMenu>,
         pub(super) sponsored_list: RefCell<Option<gio::ListStore>>,
         pub(super) jump_stack: RefCell<Vec<super::HistoryPosition>>,
         /// Whether the message the history is anchored at was seen in the
@@ -369,23 +368,7 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for ChatHistory {
-        fn direction_changed(&self, previous_direction: gtk::TextDirection) {
-            let obj = self.obj();
-
-            if obj.direction() == previous_direction {
-                return;
-            }
-
-            if let Some(menu) = self.message_menu.get() {
-                menu.set_halign(if obj.direction() == gtk::TextDirection::Rtl {
-                    gtk::Align::End
-                } else {
-                    gtk::Align::Start
-                });
-            }
-        }
-    }
+    impl WidgetImpl for ChatHistory {}
 
     impl BinImpl for ChatHistory {}
 }
@@ -521,23 +504,17 @@ impl ChatHistory {
         imp.viewed_message_ids_changed.set(false);
     }
 
-    pub(crate) fn message_menu(&self, row: &ui::MessageRow) -> &gtk::PopoverMenu {
-        let menu = self.imp().message_menu.get_or_init(|| {
-            let menu = gtk::Builder::from_resource(
-                "/app/drey/paper-plane/ui/session/content/message_menu.ui",
-            )
-            .object::<gtk::PopoverMenu>("menu")
-            .unwrap();
+    pub(crate) fn message_menu(&self, row: &ui::MessageRow) -> gtk::PopoverMenu {
+        let menu =
+            gtk::Builder::from_resource("/app/drey/paper-plane/ui/session/content/message_menu.ui")
+                .object::<gtk::PopoverMenu>("menu")
+                .unwrap();
 
-            menu.set_halign(if self.direction() == gtk::TextDirection::Rtl {
-                gtk::Align::End
-            } else {
-                gtk::Align::Start
-            });
-
-            menu
+        menu.set_halign(if self.direction() == gtk::TextDirection::Rtl {
+            gtk::Align::End
+        } else {
+            gtk::Align::Start
         });
-
         menu.set_menu_model(Some(&Self::build_message_menu_model(row)));
         menu
     }

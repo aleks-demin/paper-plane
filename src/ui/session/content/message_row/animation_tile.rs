@@ -185,9 +185,7 @@ mod imp {
             let imp = obj.imp();
             imp.loader.maybe_start_auto_download();
 
-            if let Some(session) = imp.loader.session() {
-                imp.thumbnail.maybe_download_thumbnail(&session);
-            }
+            imp.thumbnail.maybe_download_thumbnail();
 
             // Reconnect the click handler in case the playback was closed
             // when the widget was unmapped.
@@ -303,7 +301,8 @@ impl AnimationTile {
         // bumped before binding the media, so that in-flight asynchronous
         // operations for the previous animation are discarded.
         imp.thumbnail.set_preview(animation.minithumbnail.as_ref());
-        imp.thumbnail.set_thumbnail(animation.thumbnail.as_ref());
+        imp.thumbnail
+            .set_thumbnail(session, animation.thumbnail.as_ref());
 
         imp.loader
             .bind(session, MediaType::Video, &animation.animation);
@@ -313,7 +312,7 @@ impl AnimationTile {
         // started right away instead of waiting for the next mapping.
         if self.is_mapped() {
             imp.loader.maybe_start_auto_download();
-            imp.thumbnail.maybe_download_thumbnail(session);
+            imp.thumbnail.maybe_download_thumbnail();
             self.try_show_thumbnail();
         }
     }
@@ -355,6 +354,7 @@ impl AnimationTile {
                 }
             }
             FileStatus::CanBeDownloaded => {
+                self.reset_media_state();
                 self.try_show_thumbnail();
 
                 imp.download_button.set_visible(true);

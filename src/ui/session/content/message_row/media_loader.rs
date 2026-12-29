@@ -7,8 +7,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
-use super::FileStatus;
 use crate::model;
+use crate::model::FileStatus;
 use crate::model::MediaType;
 
 mod imp {
@@ -19,8 +19,8 @@ mod imp {
     pub(crate) struct MediaLoader {
         /// The session used to download the bound file.
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
-        /// The TDLib id of the bound file.
-        pub(super) file_id: Cell<i32>,
+        /// The shared file model this loader is bound to.
+        pub(super) file: RefCell<Option<model::File>>,
         /// The size of the bound file in bytes.
         #[property(get)]
         pub(super) size: Cell<u64>,
@@ -30,11 +30,6 @@ mod imp {
         /// The local path of the bound file, if it has been downloaded.
         #[property(get)]
         pub(super) path: RefCell<Option<glib::GString>>,
-        /// The most recent state of the bound file, as reported by TDLib.
-        ///
-        /// This is more recent than the file snapshot of the message
-        /// content, which is not updated when the file is downloaded.
-        pub(super) file: RefCell<Option<tdlib::types::File>>,
         /// Whether the ongoing download was started automatically according
         /// to the auto-download settings instead of a user action.
         #[property(get)]
@@ -48,6 +43,7 @@ mod imp {
         /// only scrolled past is not downloaded. See
         /// [`MediaLoader::maybe_start_auto_download`].
         pub(super) auto_download_pending: Cell<bool>,
+        pub(super) file_handler_ids: RefCell<Vec<glib::SignalHandlerId>>,
     }
 
     #[glib::object_subclass]
@@ -81,22 +77,13 @@ impl Default for MediaLoader {
     }
 }
 
-/// The download state machine of a single media file.
+/// A widget-facing binding to a shared [`model::File`].
 ///
-/// A `MediaLoader` is bound to a TDLib file and exposes its download status
-/// as a property, so that widgets can watch it. The actual download is
-/// performed through the `MediaManager` of the session, which multiplexes
-/// downloads that are requested by several widgets at once.
+/// Progress, completion, cancellation, and cache eviction are all received
+/// through the same file model. The loader only adds the widget-oriented
+/// auto-download policy and exposes the current state as properties.
 impl MediaLoader {
     /// Binds this loader to the given file, resetting all previous state.
-    ///
-    /// If the file has already been downloaded, its path becomes available
-    /// and the status is set to [`FileStatus::Downloaded`]. Otherwise, the
-    /// auto-download settings are checked: if they allow it, the download is
-    /// marked as pending and is started by
-    /// [`Self::maybe_start_auto_download`]; if not, the status stays at
-    /// [`FileStatus::CanBeDownloaded`] until [`Self::request_download`] is
-    /// called by the user.
     pub(crate) fn bind(
         &self,
         session: &model::ClientStateSession,
@@ -105,33 +92,49 @@ impl MediaLoader {
     ) {
         let imp = self.imp();
 
+        self.disconnect_file_handlers();
+
+        let model_file = session.file(file);
+        let status = model_file.status();
+
         imp.session.set(Some(session));
-        imp.file_id.set(file.id);
-        imp.size.set(file.size.max(file.expected_size) as u64);
         imp.is_auto.set(false);
         imp.auto_download_pending.set(false);
-        *imp.path.borrow_mut() = None;
-        *imp.file.borrow_mut() = Some(file.clone());
 
-        match FileStatus::from(file) {
-            FileStatus::Downloaded => {
-                *imp.path.borrow_mut() = Some(file.local.path.clone().into());
-                self.set_status(FileStatus::Downloaded);
+        let status_handler_id = model_file.connect_status_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                obj.sync_from_file();
             }
-            // Uploads are driven by the sender side, so there is nothing to
-            // do here but reflect the progress.
-            FileStatus::Uploading(_) => self.set_status(FileStatus::from(file)),
-            FileStatus::Downloading(_) | FileStatus::CanBeDownloaded => {
-                let size = imp.size.get();
+        ));
+        let path_handler_id = model_file.connect_path_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                obj.sync_from_file();
+            }
+        ));
+        let size_handler_id = model_file.connect_size_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                obj.sync_from_file();
+            }
+        ));
+        *imp.file_handler_ids.borrow_mut() =
+            vec![status_handler_id, path_handler_id, size_handler_id];
+        imp.file.replace(Some(model_file));
 
-                if session
-                    .media_manager()
-                    .should_auto_download(media_type, size)
-                {
-                    imp.auto_download_pending.set(true);
-                }
+        self.sync_from_file();
 
-                self.set_status(FileStatus::CanBeDownloaded);
+        if matches!(status, FileStatus::CanBeDownloaded) {
+            let size = imp.size.get();
+            if session
+                .media_manager()
+                .should_auto_download(media_type, size)
+            {
+                imp.auto_download_pending.set(true);
             }
         }
     }
@@ -144,14 +147,56 @@ impl MediaLoader {
     pub(crate) fn unbind(&self) {
         let imp = self.imp();
 
+        self.disconnect_file_handlers();
+
         imp.session.set(None);
-        imp.file_id.set(0);
+        imp.file.replace(None);
         imp.size.set(0);
         imp.is_auto.set(false);
         imp.auto_download_pending.set(false);
-        *imp.path.borrow_mut() = None;
-        *imp.file.borrow_mut() = None;
+        imp.path.replace(None);
+        self.notify("size");
+        self.notify("path");
         self.set_status(FileStatus::CanBeDownloaded);
+    }
+
+    fn disconnect_file_handlers(&self) {
+        let imp = self.imp();
+        if let Some(file) = imp.file.borrow_mut().take() {
+            let mut handler_ids = imp.file_handler_ids.borrow_mut();
+            for handler_id in handler_ids.drain(..) {
+                file.disconnect(handler_id);
+            }
+        }
+    }
+
+    fn sync_from_file(&self) {
+        let imp = self.imp();
+        let Some(file) = imp.file.borrow().clone() else {
+            return;
+        };
+
+        let size = file.size();
+        if imp.size.get() != size {
+            imp.size.set(size);
+            self.notify("size");
+        }
+
+        let path = if file.status() == FileStatus::Downloaded {
+            file.path()
+        } else {
+            None
+        };
+        if *imp.path.borrow() != path {
+            imp.path.replace(path);
+            self.notify("path");
+        }
+
+        let status = file.status();
+        if !matches!(status, FileStatus::Downloading(_)) {
+            imp.is_auto.set(false);
+        }
+        self.set_status(status);
     }
 
     /// Starts the download of the bound file, if it should be downloaded
@@ -177,20 +222,23 @@ impl MediaLoader {
     /// is fully downloaded or the download is canceled with
     /// [`Self::cancel_download`].
     pub(crate) fn request_download(&self) {
+        if self.imp().status.get() != FileStatus::CanBeDownloaded {
+            return;
+        }
         self.start_download(false);
     }
 
     /// Cancels the download of the bound file.
     pub(crate) fn cancel_download(&self) {
         let imp = self.imp();
+        let Some(session) = imp.session.upgrade() else {
+            return;
+        };
+        let Some(file) = imp.file.borrow().clone() else {
+            return;
+        };
 
-        if let Some(session) = imp.session.upgrade() {
-            session
-                .media_manager()
-                .cancel_download_file(imp.file_id.get());
-        }
-
-        self.set_status(FileStatus::CanBeDownloaded);
+        session.media_manager().cancel_download_file(file.id());
     }
 
     /// Returns the session this loader is bound to, if it is still alive.
@@ -198,10 +246,13 @@ impl MediaLoader {
         self.imp().session.upgrade()
     }
 
-    /// Returns the most recent state of the bound file, as reported by
-    /// TDLib.
+    /// Returns the latest snapshot of the bound file reported by TDLib.
     pub(crate) fn file(&self) -> Option<tdlib::types::File> {
-        self.imp().file.borrow().clone()
+        self.imp()
+            .file
+            .borrow()
+            .as_ref()
+            .and_then(|file| file.data())
     }
 
     fn start_download(&self, auto: bool) {
@@ -209,38 +260,12 @@ impl MediaLoader {
         let Some(session) = imp.session.upgrade() else {
             return;
         };
+        let Some(file) = imp.file.borrow().clone() else {
+            return;
+        };
 
         imp.is_auto.set(auto);
-        self.set_status(FileStatus::Downloading(0.0));
-
-        session.media_manager().download_file_with_updates(
-            imp.file_id.get(),
-            clone!(
-                #[weak(rename_to = obj)]
-                self,
-                move |file| {
-                    obj.handle_file_update(file);
-                }
-            ),
-        );
-    }
-
-    fn handle_file_update(&self, file: tdlib::types::File) {
-        let imp = self.imp();
-
-        // The loader may have been rebound to another file while an old
-        // subscription was still active.
-        if imp.file_id.get() != file.id {
-            return;
-        }
-
-        if file.local.is_downloading_completed {
-            *imp.path.borrow_mut() = Some(file.local.path.clone().into());
-        }
-
-        *imp.file.borrow_mut() = Some(file.clone());
-
-        self.set_status(FileStatus::from(&file));
+        session.media_manager().download_file(file.id());
     }
 
     fn set_status(&self, status: FileStatus) {

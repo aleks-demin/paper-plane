@@ -5,7 +5,6 @@ mod body;
 mod bubble;
 mod caption;
 mod document;
-mod file_status;
 mod indicators;
 mod location;
 mod media_album_widget;
@@ -43,7 +42,6 @@ pub(crate) use self::bubble::MessageBubble;
 pub(crate) use self::caption::MessageCaption;
 pub(crate) use self::document::MessageDocument;
 pub(crate) use self::document::StatusIndicator as MessageDocumentStatusIndicator;
-pub(crate) use self::file_status::FileStatus;
 pub(crate) use self::indicators::MessageIndicators;
 pub(crate) use self::location::MessageLocation;
 pub(crate) use self::media_album_widget::MediaAlbum;
@@ -64,6 +62,7 @@ pub(crate) use self::voice::MessageVoiceNote;
 use super::save;
 use super::save::SaveDestination;
 use crate::model;
+pub(crate) use crate::model::FileStatus;
 use crate::ui;
 use crate::utils;
 
@@ -163,6 +162,8 @@ mod imp {
         pub(super) current_kind: Cell<Option<ContentKind>>,
         pub(super) content_message: RefCell<Option<glib::Object>>,
         pub(super) avatar: RefCell<Option<ui::Avatar>>,
+        /// The context menu currently parented to this widget.
+        pub(super) message_menu: RefCell<Option<gtk::PopoverMenu>>,
         /// The signal handler ids of the `can_be_*` properties of the current
         /// message, which are used to update the actions when the properties
         /// are fetched lazily.
@@ -276,6 +277,11 @@ mod imp {
             self.bodies.borrow_mut().clear();
             self.suffixes.borrow_mut().clear();
 
+            if let Some(menu) = self.message_menu.borrow_mut().take() {
+                menu.popdown();
+                menu.unparent();
+            }
+
             if let Some(bubble) = self.bubble.borrow().as_ref() {
                 bubble.clear();
                 bubble.unparent();
@@ -345,11 +351,16 @@ impl Row {
         else {
             return;
         };
-        let menu = chat_history.message_menu(self);
 
+        if let Some(menu) = self.imp().message_menu.borrow_mut().take() {
+            menu.popdown();
+            menu.unparent();
+        }
+
+        let menu = chat_history.message_menu(self);
         menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x, y, 0, 0)));
-        menu.unparent();
         menu.set_parent(self);
+        self.imp().message_menu.replace(Some(menu.clone()));
         menu.popup();
     }
 
@@ -833,26 +844,28 @@ impl Row {
             (SaveDestination::Downloads, true)
         };
 
-        let path = if !file.local.path.is_empty() {
-            file.local.path
-        } else {
+        let model_file = session.file(&file);
+        if model_file.status() != model::FileStatus::Downloaded {
             utils::show_toast(self, gettext("Downloading file…"));
-            match session.download_file(file.id).await {
-                Ok(file) if !file.local.path.is_empty() => file.local.path,
-                Ok(_) => {
-                    log::warn!("Downloaded file {} has no local path", file.id);
-                    if self.root().is_some() {
-                        utils::show_toast(self, gettext("Failed to save file"));
-                    }
-                    return;
+        }
+
+        // Resolve the current state first: the message content contains a
+        // snapshot that can be stale after the cache is cleared.
+        let path = match session.download_file(file.id).await {
+            Ok(file) if !file.local.path.is_empty() => file.local.path,
+            Ok(_) => {
+                log::warn!("Downloaded file {} has no local path", file.id);
+                if self.root().is_some() {
+                    utils::show_toast(self, gettext("Failed to save file"));
                 }
-                Err(err) => {
-                    log::warn!("Failed to download file {}: {err:?}", file.id);
-                    if self.root().is_some() {
-                        utils::show_toast(self, gettext("Failed to save file"));
-                    }
-                    return;
+                return;
+            }
+            Err(err) => {
+                log::warn!("Failed to download file {}: {err:?}", file.id);
+                if self.root().is_some() {
+                    utils::show_toast(self, gettext("Failed to save file"));
                 }
+                return;
             }
         };
 
@@ -1174,4 +1187,3 @@ fn find_message_caption(widget: &gtk::Widget) -> Option<ui::MessageCaption> {
 
     None
 }
-

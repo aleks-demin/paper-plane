@@ -209,13 +209,21 @@ impl Window {
 
                 if let Some(avatar) = chat.avatar() {
                     let avatar_file = &avatar.0;
-                    if avatar_file.local.is_downloading_completed {
-                        match gdk::Texture::from_filename(&avatar_file.local.path) {
-                            Ok(texture) => notification.set_icon(&texture),
-                            Err(e) => log::warn!(
-                                "Notification {notification_id}: failed to load avatar texture: {e:?}"
-                            ),
-                        }
+                    let loaded_texture = avatar_file
+                        .local
+                        .is_downloading_completed
+                        .then(|| {
+                            gdk::Texture::from_filename(&avatar_file.local.path).map_err(|e| {
+                                log::warn!(
+                                    "Notification {notification_id}: failed to load avatar texture: {e:?}"
+                                );
+                                e
+                            })
+                        })
+                        .and_then(Result::ok);
+
+                    if let Some(texture) = loaded_texture {
+                        notification.set_icon(&texture);
                         log::debug!("Notification {notification_id}: sending with loaded avatar");
                         app.send_notification(Some(&notification_id.to_string()), &notification);
                     } else {

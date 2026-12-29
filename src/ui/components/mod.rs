@@ -1,5 +1,6 @@
 mod animated_bin;
 mod avatar;
+mod avatar_image;
 mod avatar_map_marker;
 mod avatar_with_selection;
 mod blur_overlay;
@@ -21,6 +22,8 @@ mod webm_animation;
 
 pub(crate) use self::animated_bin::AnimatedBin;
 pub(crate) use self::avatar::Avatar;
+pub(crate) use self::avatar_image::AvatarImage;
+pub(crate) use self::avatar_image::AvatarImageFit;
 pub(crate) use self::avatar_map_marker::AvatarMapMarker;
 pub(crate) use self::avatar_with_selection::AvatarWithSelection;
 pub(crate) use self::blur_overlay::BlurOverlay;

@@ -369,15 +369,11 @@ impl MessageSponsored {
                     .thumbnail
                     .map(|thumbnail| thumbnail.file)
                     .unwrap_or(sticker.sticker);
-                let file = if file.local.is_downloading_completed {
-                    file
-                } else {
-                    match session.download_file(file.id).await {
-                        Ok(file) => file,
-                        Err(e) => {
-                            log::debug!("Failed to download sponsored background: {e:?}");
-                            return;
-                        }
+                match session.download_file(file.id).await {
+                    Ok(file) => file,
+                    Err(e) => {
+                        log::debug!("Failed to download sponsored background: {e:?}");
+                        return;
                     }
                 };
 
