@@ -14,10 +14,13 @@ use gtk::prelude::*;
 use indexmap::map::Entry;
 use indexmap::IndexMap;
 
+use crate::config;
 use crate::model;
 use crate::types::ClientId;
 use crate::utils;
 use crate::APPLICATION_OPTS;
+
+const CACHE_SIZE_CHECK_INTERVAL_SECONDS: u32 = 60 * 60;
 
 mod imp {
     use super::*;
@@ -62,6 +65,7 @@ mod imp {
             // # Start the tdlib thread.                                                          #
             // ####################################################################################
             obj.start_tdlib_thread();
+            obj.start_cache_size_limit_timer();
 
             // ####################################################################################
             // # Track network changes and inform TDLib about them.                               #
@@ -293,6 +297,84 @@ impl ClientManager {
                     client.handle_update(update);
                 }
             }
+        }
+    }
+
+    fn start_cache_size_limit_timer(&self) {
+        glib::timeout_add_seconds_local(
+            CACHE_SIZE_CHECK_INTERVAL_SECONDS,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    obj.enforce_cache_size_limit();
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+
+    fn enforce_cache_size_limit(&self) {
+        let limit = gio::Settings::new(config::APP_ID).uint64("cache-size-limit");
+
+        if limit == 0 {
+            return;
+        }
+
+        let limit = limit.min(i64::MAX as u64) as i64;
+
+        for session in self.sessions() {
+            let client_id = session.client_().id();
+
+            utils::spawn(async move {
+                // Check the cheap, approximate statistics first so that the
+                // expensive full storage scan only runs when the limit is
+                // likely exceeded.
+                let over_limit = match tdlib::functions::get_storage_statistics_fast(client_id)
+                    .await
+                {
+                    Ok(tdlib::enums::StorageStatisticsFast::StorageStatisticsFast(statistics)) => {
+                        statistics.files_size > limit
+                    }
+                    Err(e) => {
+                        log::warn!("Error getting fast storage statistics: {e:?}");
+                        true
+                    }
+                };
+
+                if !over_limit {
+                    return;
+                }
+
+                // Keep the configured size limit, but disable TTL, file count,
+                // and immunity limits so only the oldest excess files are removed.
+                match tdlib::functions::optimize_storage(
+                    limit,
+                    i32::MAX,
+                    i32::MAX,
+                    0,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    false,
+                    0,
+                    client_id,
+                )
+                .await
+                {
+                    Ok(tdlib::enums::StorageStatistics::StorageStatistics(statistics)) => {
+                        log::debug!(
+                            "Cache size limit enforced, {} bytes remaining",
+                            statistics.size
+                        );
+                    }
+                    Err(e) => {
+                        log::warn!("Error enforcing cache size limit: {e:?}");
+                    }
+                }
+            });
         }
     }
 

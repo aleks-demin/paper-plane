@@ -236,17 +236,24 @@ impl Window {
                             async move {
                                 match session.download_file(file_id).await {
                                     Ok(file) => {
-                                        let texture =
-                                            gdk::Texture::from_filename(file.local.path).unwrap();
-                                        notification.set_icon(&texture);
+                                        match gdk::Texture::from_filename(&file.local.path) {
+                                            Ok(texture) => {
+                                                notification.set_icon(&texture);
 
-                                        log::debug!(
-                                            "Notification {notification_id}: re-sending with downloaded avatar"
-                                        );
-                                        app.send_notification(
-                                            Some(&notification_id.to_string()),
-                                            &notification,
-                                        );
+                                                log::debug!(
+                                                    "Notification {notification_id}: re-sending with downloaded avatar"
+                                                );
+                                                app.send_notification(
+                                                    Some(&notification_id.to_string()),
+                                                    &notification,
+                                                );
+                                            }
+                                            Err(e) => {
+                                                log::warn!(
+                                                    "Notification {notification_id}: failed to load downloaded avatar texture: {e:?}"
+                                                );
+                                            }
+                                        }
                                     }
                                     Err(e) => {
                                         log::warn!("Failed to download an avatar: {e:?}");

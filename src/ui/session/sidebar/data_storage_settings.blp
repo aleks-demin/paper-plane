@@ -7,7 +7,87 @@ template $PaplDataStorageSettings : Adw.Bin {
     vexpand: true;
     hexpand: true;
 
+    Adw.PreferencesGroup storage_group {
+      title: _("Storage Usage");
+      visible: false;
+
+      Box {
+        orientation: vertical;
+        spacing: 18;
+
+        Overlay donut_overlay {
+          width-request: 208;
+          height-request: 208;
+          halign: center;
+          valign: center;
+          margin-top: 6;
+          margin-bottom: 6;
+
+          [overlay]
+          Box {
+            orientation: vertical;
+            spacing: 2;
+            halign: center;
+            valign: center;
+            can-target: false;
+
+            Label total_label {
+              halign: center;
+              justify: center;
+              styles ["title-2", "numeric"]
+            }
+
+            Label caption_label {
+              halign: center;
+              justify: center;
+              styles ["caption", "dim-label"]
+            }
+          }
+        }
+
+        ListBox category_list {
+          styles ["boxed-list"]
+          selection-mode: none;
+        }
+
+        Button clear_cache_button {
+          styles ["destructive-action", "pill"]
+          label: _("Clear Selected Cache");
+          action-name: "data-storage.clear-cache";
+          halign: center;
+          margin-top: 6;
+          margin-bottom: 6;
+          sensitive: false;
+        }
+      }
+    }
+
     Adw.PreferencesGroup {
+      title: _("Maximum Cache Size");
+
+      Adw.PreferencesRow {
+        activatable: false;
+        selectable: false;
+
+        child: Box {
+          margin-top: 12;
+          margin-bottom: 12;
+          margin-start: 24;
+          margin-end: 24;
+
+          Scale cache_limit_scale {
+            orientation: horizontal;
+            draw-value: false;
+            digits: 0;
+            hexpand: true;
+          }
+        };
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Automatic Media Download");
+
       Adw.ActionRow {
         title: _("Auto-Download Media");
         activatable-widget: auto_download_media_switch;
@@ -64,25 +144,6 @@ template $PaplDataStorageSettings : Adw.Bin {
 
           styles ["dim-label"]
         }
-      }
-    }
-
-    Adw.PreferencesGroup {
-      Adw.ActionRow {
-        title: _("Cache Size");
-
-        Label cache_size_label {
-          styles ["dim-label"]
-        }
-      }
-
-      Button {
-        styles ["pill"]
-
-        label: _("Clear Cache");
-        action-name: "data-storage.clear-cache";
-        halign: center;
-        margin-top: 24;
       }
     }
   };

@@ -36,6 +36,11 @@
       <summary>Color Scheme</summary>
       <description>The color scheme to be used in the app</description>
     </key>
+    <key name="cache-size-limit" type="t">
+      <default>0</default>
+      <summary>Maximum Cache Size</summary>
+      <description>The maximum size (in bytes) of cached files to keep. A value of 0 means no limit.</description>
+    </key>
     <key name="auto-download-media" type="b">
       <default>true</default>
       <summary>Auto-Download Media</summary>

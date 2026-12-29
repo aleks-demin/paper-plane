@@ -14,6 +14,8 @@ mod phone_number_input;
 mod rich_text_label;
 mod scale_revealer;
 mod sticker;
+mod storage_category_dot;
+mod storage_donut;
 mod waveform;
 mod webm_animation;
 
@@ -33,5 +35,7 @@ pub(crate) use self::phone_number_input::PhoneNumberInput;
 pub(crate) use self::rich_text_label::RichTextLabel;
 pub(crate) use self::scale_revealer::ScaleRevealer;
 pub(crate) use self::sticker::Sticker;
+pub(crate) use self::storage_category_dot::StorageCategoryDot;
+pub(crate) use self::storage_donut::StorageDonut;
 pub(crate) use self::waveform::Waveform;
 pub(crate) use self::webm_animation::WebmAnimation;

@@ -25,6 +25,8 @@ pub(crate) use self::components::PhoneNumberInput;
 pub(crate) use self::components::RichTextLabel;
 pub(crate) use self::components::ScaleRevealer;
 pub(crate) use self::components::Sticker;
+pub(crate) use self::components::StorageCategoryDot;
+pub(crate) use self::components::StorageDonut;
 pub(crate) use self::components::Waveform;
 pub(crate) use self::components::WebmAnimation;
 pub(crate) use self::login::Code as LoginCode;
@@ -183,6 +185,8 @@ pub(crate) fn init() {
     SidebarSettings::static_type();
     SidebarTabBar::static_type();
     Sticker::static_type();
+    StorageCategoryDot::static_type();
+    StorageDonut::static_type();
     Waveform::static_type();
     Window::static_type();
 }

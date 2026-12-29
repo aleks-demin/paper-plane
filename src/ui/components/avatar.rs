@@ -273,21 +273,31 @@ impl Avatar {
         if let Some(avatar) = avatar {
             let file = avatar.0;
             if file.local.is_downloading_completed {
-                let texture = gdk::Texture::from_filename(&file.local.path).unwrap();
-                self.imp().avatar.set_custom_image(Some(&texture));
-            } else {
-                let file_id = file.id;
-
-                utils::spawn(clone!(
-                    #[weak(rename_to = obj)]
-                    self,
-                    #[weak]
-                    session,
-                    async move {
-                        obj.download_avatar(file_id, &session).await;
+                match gdk::Texture::from_filename(&file.local.path) {
+                    Ok(texture) => {
+                        self.imp().avatar.set_custom_image(Some(&texture));
+                        return;
                     }
-                ));
+                    Err(e) => {
+                        log::warn!(
+                            "Failed to load avatar from {}: {e:?}; trying to download it again",
+                            file.local.path
+                        );
+                    }
+                }
             }
+
+            let file_id = file.id;
+
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[weak]
+                session,
+                async move {
+                    obj.download_avatar(file_id, &session).await;
+                }
+            ));
         } else {
             self.imp().avatar.set_custom_image(gdk::Paintable::NONE);
         }
@@ -432,10 +442,17 @@ impl Avatar {
 
     async fn download_avatar(&self, file_id: i32, session: &model::ClientStateSession) {
         match session.download_file(file_id).await {
-            Ok(file) => {
-                let texture = gdk::Texture::from_filename(file.local.path).unwrap();
-                self.imp().avatar.set_custom_image(Some(&texture));
-            }
+            Ok(file) => match gdk::Texture::from_filename(&file.local.path) {
+                Ok(texture) => {
+                    self.imp().avatar.set_custom_image(Some(&texture));
+                }
+                Err(e) => {
+                    log::warn!(
+                        "Failed to load downloaded avatar from {}: {e:?}",
+                        file.local.path
+                    );
+                }
+            },
             Err(e) => {
                 log::warn!("Failed to download an avatar: {e:?}");
             }
