@@ -100,6 +100,20 @@ mod imp {
 
             let obj = self.obj();
             obj.create_signal_groups();
+
+            let reply_count_gesture = gtk::GestureClick::new();
+            reply_count_gesture.connect_released(clone!(
+                #[weak(rename_to = obj)]
+                obj,
+                move |_, n_press, _, _| {
+                    if n_press == 1 {
+                        obj.activate_action("message-row.open-thread", None).ok();
+                    }
+                }
+            ));
+            self.reply_count_box.add_controller(reply_count_gesture);
+            self.reply_count_box.set_cursor_from_name(Some("pointer"));
+
             obj.connect_scale_factor_notify(clone!(
                 #[weak]
                 obj,
@@ -139,6 +153,16 @@ impl MessageIndicators {
                 self,
                 move |_, _| {
                     obj.update_message_info();
+                }
+            ),
+        );
+        message_signal_group.connect_notify_local(
+            Some("can-get-message-thread"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_reply_count();
                 }
             ),
         );
@@ -304,11 +328,12 @@ impl MessageIndicators {
     fn update_reply_count(&self) {
         let message = self.message().and_downcast::<model::Message>();
 
-        let is_channel_message = message.as_ref()
-            .filter(|message| {
-                matches!(message.chat_().chat_type(), model::ChatType::Supergroup(data) if data.is_channel())
-            })
-            .is_some();
+        let is_channel_message = message.as_ref().is_some_and(|message| {
+            matches!(
+                message.chat_().chat_type(),
+                model::ChatType::Supergroup(data) if data.is_channel()
+            )
+        });
 
         let reply_count = if is_channel_message {
             0
@@ -319,12 +344,12 @@ impl MessageIndicators {
                 .map(|interaction_info| interaction_info.reply_count())
                 .unwrap_or(0)
         };
+        let visible = reply_count > 0;
         let label = if reply_count > 0 {
             reply_count.to_string()
         } else {
             String::new()
         };
-        let visible = reply_count > 0;
 
         let imp = self.imp();
         if imp.reply_count_label.label() != label || imp.reply_count_box.is_visible() != visible {

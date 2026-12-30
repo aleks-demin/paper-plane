@@ -2,10 +2,12 @@ use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use glib::clone;
 use glib::prelude::*;
 use glib::subclass::prelude::*;
+use glib::subclass::Signal;
 use glib::Properties;
 use gtk::gdk;
 use gtk::gio;
@@ -74,6 +76,15 @@ mod imp {
 
         fn property(&self, id: usize, pspec: &glib::ParamSpec) -> glib::Value {
             self.derived_property(id, pspec)
+        }
+
+        fn signals() -> &'static [Signal] {
+            static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| {
+                vec![Signal::builder("chat-added")
+                    .param_types([i64::static_type()])
+                    .build()]
+            })
         }
 
         fn constructed(&self) {
@@ -256,6 +267,35 @@ impl ClientStateSession {
     /// Returns the `model::Chat` of the specified id, if present.
     pub(crate) fn try_chat(&self, id: ChatId) -> Option<model::Chat> {
         self.imp().chats.borrow().get(&id).cloned()
+    }
+
+    /// Waits until the `model::Chat` of the specified id is known to this
+    /// session, if it isn't already.
+    pub(crate) async fn wait_for_chat(&self, id: ChatId) -> Option<model::Chat> {
+        if let Some(chat) = self.try_chat(id) {
+            return Some(chat);
+        }
+
+        let (sender, receiver) = async_channel::bounded(1);
+        let handler_id = self.connect_local("chat-added", false, move |values| {
+            let added_id = values[1].get::<ChatId>().unwrap();
+            if added_id == id {
+                let _ = sender.try_send(());
+            }
+            None
+        });
+
+        // Check once more after connecting, in case the chat was added between
+        // the initial check and the signal connection.
+        if let Some(chat) = self.try_chat(id) {
+            self.disconnect(handler_id);
+            return Some(chat);
+        }
+
+        let received = receiver.recv().await;
+        self.disconnect(handler_id);
+        received.ok()?;
+        self.try_chat(id)
     }
 
     /// Returns the `model::Chat` of the specified id. Panics if the chat is not present.
@@ -515,7 +555,9 @@ impl ClientStateSession {
                 // No need to update the chat positions here, tdlib sends
                 // the correct chat positions in other updates later
                 let chat = model::Chat::new(self, data.chat);
-                self.imp().chats.borrow_mut().insert(chat.id(), chat);
+                let chat_id = chat.id();
+                self.imp().chats.borrow_mut().insert(chat_id, chat);
+                self.emit_by_name::<()>("chat-added", &[&chat_id]);
             }
             ChatTitle(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatPhoto(ref data) => self.chat(data.chat_id).handle_update(update),

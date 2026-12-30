@@ -5,7 +5,18 @@
     <child>
       <object class="AdwToolbarView">
         <child type="top">
-          <object class="AdwHeaderBar">
+          <object class="AdwHeaderBar" id="header_bar">
+            <child type="start">
+              <object class="GtkButton" id="back_button">
+                <property name="visible">False</property>
+                <property name="icon-name">go-previous-symbolic</property>
+                <property name="action-name">chat-history.close-thread</property>
+                <property name="tooltip-text" translatable="yes">Back</property>
+                <accessibility>
+                  <property name="label" translatable="yes">Back</property>
+                </accessibility>
+              </object>
+            </child>
             <child type="title">
               <object class="GtkStack" id="title_stack">
                 <property name="hexpand">True</property>
@@ -301,11 +312,8 @@
             <property name="tightening-threshold">600</property>
             <property name="child">
               <object class="PaplChatActionBar" id="chat_action_bar">
-                <binding name="chat">
-                  <lookup name="chat">PaplChatHistory</lookup>
-                </binding>
-                <binding name="topic">
-                  <lookup name="topic">PaplChatHistory</lookup>
+                <binding name="context">
+                  <lookup name="context">PaplChatHistory</lookup>
                 </binding>
               </object>
             </property>

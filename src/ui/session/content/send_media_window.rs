@@ -59,7 +59,7 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/send_media_window.ui")]
     pub(crate) struct SendMediaWindow {
         pub(super) chat: glib::WeakRef<model::Chat>,
-        pub(super) topic: glib::WeakRef<model::ForumTopic>,
+        pub(super) topic: RefCell<Option<tdlib::enums::MessageTopic>>,
         pub(super) reply_to: OnceCell<i64>,
         pub(super) emoji_chooser: RefCell<Option<gtk::EmojiChooser>>,
         pub(super) items: RefCell<Vec<Rc<PendingItem>>>,
@@ -175,7 +175,7 @@ impl SendMediaWindow {
     pub(crate) fn new(
         parent: &gtk::Window,
         chat: &model::Chat,
-        topic: Option<&model::ForumTopic>,
+        topic: Option<tdlib::enums::MessageTopic>,
         media_items: Vec<SendMediaItem>,
         reply_to: i64,
     ) -> Self {
@@ -236,7 +236,7 @@ impl SendMediaWindow {
 
         imp.caption_entry.set_chat(Some(chat.clone()));
         imp.chat.set(Some(chat));
-        imp.topic.set(topic);
+        imp.topic.replace(topic);
         imp.reply_to.set(reply_to).unwrap();
 
         let title = obj.window_title();
@@ -757,7 +757,7 @@ impl SendMediaWindow {
 
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
-        let topic_id = imp.topic.upgrade().map(|topic| topic.message_topic());
+        let topic_id = imp.topic.borrow().clone();
 
         let mut result = Ok(());
         let mut contents = contents.into_iter();

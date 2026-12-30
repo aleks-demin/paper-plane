@@ -953,6 +953,68 @@ impl Chat {
         Ok(messages)
     }
 
+    /// Returns the messages in the thread of the specified message of this
+    /// chat, in reverse chronological order, starting from `from_id`, or from
+    /// the last message if `from_id` is 0.
+    ///
+    /// The messages of a channel post's thread belong to the linked discussion
+    /// supergroup, so each message is inserted into the cache of the chat it
+    /// actually belongs to.
+    pub(crate) async fn get_message_thread_history(
+        &self,
+        message_id: MessageId,
+        from_id: MessageId,
+        offset: i32,
+        limit: i32,
+    ) -> Result<Vec<model::Message>, tdlib::types::Error> {
+        let session = self.session_();
+        let client_id = session.client_().id();
+        let result = tdlib::functions::get_message_thread_history(
+            self.id(),
+            message_id,
+            from_id,
+            offset,
+            limit,
+            client_id,
+        )
+        .await;
+
+        let tdlib::enums::Messages::Messages(data) = result?;
+
+        let messages: Vec<model::Message> = data
+            .messages
+            .into_iter()
+            .flatten()
+            .filter_map(|td_message| {
+                let chat = if td_message.chat_id == self.id() {
+                    self.clone()
+                } else {
+                    match session.try_chat(td_message.chat_id) {
+                        Some(chat) => chat,
+                        None => {
+                            log::warn!(
+                                "Message {} of thread {} belongs to unknown chat {}",
+                                td_message.id,
+                                message_id,
+                                td_message.chat_id,
+                            );
+                            return None;
+                        }
+                    }
+                };
+                Some(chat.insert_message(td_message))
+            })
+            .collect();
+
+        log::debug!(
+            "getMessageThreadHistory chat={} message={message_id} from={from_id} offset={offset} limit={limit} -> {}",
+            self.id(),
+            messages.len(),
+        );
+
+        Ok(messages)
+    }
+
     /// Searches for the photo and video messages of this chat, in reverse
     /// chronological order, starting from the message with the id `from_id`
     /// (inclusive), or from the last message if `from_id` is 0.
@@ -990,7 +1052,7 @@ impl Chat {
     }
 
     /// Searches for messages matching `query` in this chat, optionally limited
-    /// to a forum topic, and starting from the opaque `cursor` returned by the
+    /// to a topic, and starting from the opaque `cursor` returned by the
     /// previous page.
     ///
     /// Secret chats use their dedicated search API, as TDLib doesn't allow
@@ -998,7 +1060,7 @@ impl Chat {
     pub(crate) async fn search_messages(
         &self,
         query: &str,
-        topic: Option<&model::ForumTopic>,
+        topic: Option<tdlib::enums::MessageTopic>,
         from_cursor: Option<&str>,
         limit: i32,
     ) -> Result<MessageSearchPage, tdlib::types::Error> {
@@ -1028,7 +1090,7 @@ impl Chat {
                 let tdlib::enums::FoundChatMessages::FoundChatMessages(data) =
                     tdlib::functions::search_chat_messages(
                         self.id(),
-                        topic.map(model::ForumTopic::message_topic),
+                        topic,
                         query.to_owned(),
                         None,
                         from_message_id,
@@ -1061,7 +1123,7 @@ impl Chat {
     async fn media_album_caption_message(
         &self,
         message: &model::Message,
-        topic: Option<&model::ForumTopic>,
+        topic: Option<&tdlib::enums::MessageTopic>,
     ) -> Option<model::Message> {
         if let Some(album) = message.media_album() {
             if let Some(target) = album.caption_message() {
@@ -1074,11 +1136,12 @@ impl Chat {
             return Some(message.clone());
         }
 
-        let result = if let Some(topic) = topic {
-            self.get_forum_topic_history(topic.id(), message.id(), -10, 20)
-                .await
-        } else {
-            self.get_chat_history(message.id(), -10, 20, false).await
+        let result = match topic {
+            Some(tdlib::enums::MessageTopic::Forum(topic)) => {
+                self.get_forum_topic_history(topic.forum_topic_id, message.id(), -10, 20)
+                    .await
+            }
+            _ => self.get_chat_history(message.id(), -10, 20, false).await,
         };
 
         match result {
@@ -1107,7 +1170,7 @@ impl Chat {
     /// edited by the current user, if any.
     pub(crate) async fn latest_editable_message(
         &self,
-        topic: Option<&model::ForumTopic>,
+        topic: Option<tdlib::enums::MessageTopic>,
     ) -> Option<model::Message> {
         const PAGE_SIZE: i32 = 20;
         const MAX_PAGES: usize = 5;
@@ -1121,7 +1184,7 @@ impl Chat {
         for _ in 0..MAX_PAGES {
             let result = tdlib::functions::search_chat_messages(
                 self.id(),
-                topic.map(model::ForumTopic::message_topic),
+                topic.clone(),
                 String::new(),
                 Some(sender_id.clone()),
                 from_message_id,
@@ -1147,7 +1210,8 @@ impl Chat {
                 }
 
                 let target = if message.media_album_id() != 0 {
-                    self.media_album_caption_message(&message, topic).await
+                    self.media_album_caption_message(&message, topic.as_ref())
+                        .await
                 } else {
                     Some(message)
                 };

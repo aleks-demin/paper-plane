@@ -69,6 +69,15 @@ use crate::ui::SidebarAppearanceSettings as AppearanceSettings;
 use crate::ui::SidebarDataStorageSettings as DataStorageSettings;
 use crate::ui::SidebarGeneralSettings as GeneralSettings;
 use crate::ui::SidebarProfileSettings as ProfileSettings;
+use crate::utils;
+
+#[derive(Clone, Debug, Default)]
+enum HistorySelection {
+    #[default]
+    Main,
+    Topic(model::ForumTopic),
+    Thread(model::MessageThread),
+}
 
 mod imp {
     use super::*;
@@ -77,7 +86,8 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/mod.ui")]
     pub(crate) struct Content {
         pub(super) chat: glib::WeakRef<model::Chat>,
-        pub(super) selected_topic: RefCell<Option<model::ForumTopic>>,
+        pub(super) selection: RefCell<HistorySelection>,
+        pub(super) thread_open_generation: Cell<u64>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         #[template_child]
         pub(super) stack: TemplateChild<gtk::Stack>,
@@ -189,6 +199,22 @@ mod imp {
                 }
             ));
 
+            obj.imp().chat_history.connect_thread_requested(clone!(
+                #[weak]
+                obj,
+                move |_, chat_id, message_id| {
+                    obj.open_thread(chat_id, message_id);
+                }
+            ));
+
+            obj.imp().chat_history.connect_thread_closed(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.close_thread();
+                }
+            ));
+
             let chat_signal_group = glib::SignalGroup::new::<model::Chat>();
             for property in ["view-as-topics", "is-forum"] {
                 chat_signal_group.connect_notify_local(
@@ -229,7 +255,7 @@ impl Content {
 
     pub(crate) fn handle_paste_action(&self) {
         let showing_topic_list = self.chat().is_some_and(|chat| chat.shows_topics())
-            && self.imp().selected_topic.borrow().is_none();
+            && matches!(&*self.imp().selection.borrow(), HistorySelection::Main);
         if showing_topic_list {
             return;
         }
@@ -392,21 +418,120 @@ impl Content {
     }
 
     pub(crate) fn selected_topic(&self) -> Option<model::ForumTopic> {
-        self.imp().selected_topic.borrow().clone()
+        match &*self.imp().selection.borrow() {
+            HistorySelection::Topic(topic) => Some(topic.clone()),
+            _ => None,
+        }
+    }
+
+    fn selection(&self) -> HistorySelection {
+        self.imp().selection.borrow().clone()
+    }
+
+    fn invalidate_pending_thread_open(&self) {
+        self.imp()
+            .thread_open_generation
+            .set(self.imp().thread_open_generation.get().wrapping_add(1));
     }
 
     pub(crate) fn set_selected_topic(&self, topic: Option<&model::ForumTopic>) {
         let imp = self.imp();
-        if imp.selected_topic.borrow().as_ref() == topic {
+        let current = self.selected_topic();
+        if current.as_ref() == topic {
             return;
         }
 
-        imp.selected_topic.replace(topic.cloned());
-        if self.chat().is_some() {
-            imp.chat_history.set_topic(topic);
+        self.invalidate_pending_thread_open();
+        match topic {
+            Some(topic) => {
+                imp.selection
+                    .replace(HistorySelection::Topic(topic.clone()));
+            }
+            None => {
+                imp.selection.replace(HistorySelection::Main);
+            }
         }
+        self.refresh_context();
         self.route_chat_view();
         self.notify("selected-topic");
+    }
+
+    fn open_thread(&self, chat_id: i64, message_id: i64) {
+        if matches!(self.selection(), HistorySelection::Thread(_)) {
+            return;
+        }
+        let Some(selected_chat) = self.chat() else {
+            return;
+        };
+        let session = selected_chat.session_();
+        let Some(root_chat) = session.try_chat(chat_id) else {
+            log::warn!("Cannot open thread in unknown chat {chat_id}");
+            return;
+        };
+        let thread = model::MessageThread::new(&root_chat, message_id);
+        let generation = self.imp().thread_open_generation.get().wrapping_add(1);
+        self.imp().thread_open_generation.set(generation);
+        let obj = self.clone();
+
+        utils::spawn(async move {
+            match thread.resolve().await {
+                Ok(()) => {
+                    let imp = obj.imp();
+                    if imp.thread_open_generation.get() != generation
+                        || obj
+                            .chat()
+                            .as_ref()
+                            .is_none_or(|chat| chat.id() != root_chat.id())
+                    {
+                        return;
+                    }
+                    imp.selection.replace(HistorySelection::Thread(thread));
+                    obj.notify("selected-topic");
+                    obj.refresh_context();
+                    obj.route_chat_view();
+                }
+                Err(err) => {
+                    if obj.imp().thread_open_generation.get() != generation {
+                        return;
+                    }
+                    log::warn!("Failed to open message thread: {err:?}");
+                    utils::show_toast(&obj, gettext("Couldn't open comments"));
+                }
+            }
+        });
+    }
+
+    pub(crate) fn close_thread(&self) {
+        self.invalidate_pending_thread_open();
+        if matches!(self.selection(), HistorySelection::Thread(_)) {
+            self.imp().selection.replace(HistorySelection::Main);
+            self.refresh_context();
+            self.route_chat_view();
+        }
+    }
+
+    fn refresh_context(&self) {
+        let imp = self.imp();
+        let context = match self.selection() {
+            HistorySelection::Thread(thread) => {
+                let context = model::ChatHistoryContext::for_thread(&thread);
+                if context.is_none() {
+                    log::warn!(
+                        "Cannot create history context for unresolved thread {}",
+                        thread.root_message_id()
+                    );
+                }
+                context
+            }
+            HistorySelection::Topic(topic) => self
+                .chat()
+                .map(|chat| model::ChatHistoryContext::for_topic(&chat, &topic)),
+            HistorySelection::Main => self
+                .chat()
+                .map(|chat| model::ChatHistoryContext::for_chat(&chat)),
+        };
+
+        imp.chat_history.set_context(context.as_ref());
     }
 
     fn handle_view_mode_changed(&self) {
@@ -417,8 +542,9 @@ impl Content {
         let showing_topics = self.chat().is_some_and(|chat| chat.shows_topics());
         if !showing_topics && self.selected_topic().is_some() {
             self.set_selected_topic(None);
+        } else {
+            self.refresh_context();
         }
-        self.imp().chat_history.refresh_for_view_mode();
         self.route_chat_view();
     }
 
@@ -430,12 +556,11 @@ impl Content {
             return;
         };
 
-        if imp.selected_topic.borrow().is_some() {
+        if !matches!(&*imp.selection.borrow(), HistorySelection::Main) {
             imp.stack.set_visible_child(&*imp.chat_history);
         } else if chat.shows_topics() {
             imp.stack.set_visible_child(&*imp.unselected_chat_view);
         } else {
-            imp.chat_history.set_topic(None);
             imp.stack.set_visible_child(&*imp.chat_history);
         }
     }
@@ -449,18 +574,26 @@ impl Content {
         }
 
         let imp = self.imp();
-        let keep_topic = match (chat, imp.selected_topic.borrow().as_ref()) {
-            (Some(chat), Some(topic)) => chat.id() == topic.chat_().id(),
+        self.invalidate_pending_thread_open();
+        let selection = self.selection();
+        let keep_selection = match (&selection, chat) {
+            (HistorySelection::Main, _) => true,
+            (HistorySelection::Topic(topic), Some(chat)) => chat.id() == topic.chat_().id(),
+            (HistorySelection::Thread(thread), Some(chat)) => thread
+                .root_chat()
+                .is_some_and(|root_chat| chat.id() == root_chat.id()),
             _ => false,
         };
-        if !keep_topic && imp.selected_topic.borrow().is_some() {
-            imp.selected_topic.replace(None);
-            imp.chat_history.set_topic(None);
-            self.notify("selected-topic");
+        if !keep_selection {
+            imp.selection.replace(HistorySelection::Main);
+            if matches!(selection, HistorySelection::Topic(_)) {
+                self.notify("selected-topic");
+            }
         }
         imp.chat.set(chat);
         imp.chat_signal_group.get().unwrap().set_target(chat);
 
+        self.refresh_context();
         self.notify("chat");
         self.route_chat_view();
     }

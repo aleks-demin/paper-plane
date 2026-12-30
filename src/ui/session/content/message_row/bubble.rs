@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::Hash;
@@ -10,12 +11,15 @@ use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+use crate::i18n::ngettext_f;
 use crate::model;
 use crate::rich_text::RichText;
 use crate::ui;
 use crate::utils;
 
 pub(super) const MAX_WIDTH: i32 = 510;
+const COMMENTS_AVATAR_SIZE: i32 = 20;
+const MAX_COMMENTS_AVATARS: usize = 3;
 const SENDER_COLOR_CLASSES: &[&str] = &[
     "sender-text-red",
     "sender-text-orange",
@@ -39,6 +43,10 @@ mod imp {
         pub(super) type_class: RefCell<Option<String>>,
         pub(super) caption_classes: RefCell<Vec<String>>,
         pub(super) sponsored_accent_class: RefCell<Option<String>>,
+        pub(super) message: glib::WeakRef<model::Message>,
+        pub(super) thread: glib::WeakRef<model::MessageThread>,
+        pub(super) message_signal_group: OnceCell<glib::SignalGroup>,
+        pub(super) interaction_info_signal_group: OnceCell<glib::SignalGroup>,
         #[template_child]
         pub(super) box_: TemplateChild<gtk::Box>,
         #[template_child]
@@ -59,6 +67,17 @@ mod imp {
         pub(super) inline_keyboard: TemplateChild<ui::MessageInlineKeyboard>,
         #[template_child]
         pub(super) reactions: TemplateChild<ui::MessageReactions>,
+        #[template_child]
+        pub(super) comments_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) comments_avatars: TemplateChild<gtk::Box>,
+        pub(super) comments_avatars_pool: RefCell<Vec<ui::Avatar>>,
+        #[template_child]
+        pub(super) comments_fallback_icon: TemplateChild<gtk::Image>,
+        #[template_child]
+        pub(super) comments_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) comments_unread_dot: TemplateChild<gtk::Label>,
     }
 
     #[glib::object_subclass]
@@ -85,6 +104,9 @@ mod imp {
                     glib::ParamSpecBoxed::builder::<model::BoxedRichText>("rich-text")
                         .write_only()
                         .build(),
+                    glib::ParamSpecObject::builder::<model::MessageThread>("thread")
+                        .explicit_notify()
+                        .build(),
                 ]
             })
         }
@@ -96,6 +118,19 @@ mod imp {
                 "rich-text" => {
                     obj.set_rich_text(value.get::<model::BoxedRichText>().unwrap().0.clone())
                 }
+                "thread" => {
+                    let thread = value.get::<Option<model::MessageThread>>().unwrap();
+                    obj.set_thread(thread.as_ref());
+                }
+                _ => unimplemented!(),
+            }
+        }
+
+        fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
+            let obj = self.obj();
+
+            match pspec.name() {
+                "thread" => obj.thread().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -107,6 +142,56 @@ mod imp {
                 .set_indicators(Some(self.indicators.clone()));
 
             let obj = self.obj();
+
+            let message_signal_group = glib::SignalGroup::new::<model::Message>();
+            message_signal_group.connect_notify_local(
+                Some("can-get-message-thread"),
+                clone!(
+                    #[weak]
+                    obj,
+                    move |_, _| {
+                        obj.update_comments_button();
+                    }
+                ),
+            );
+            self.message_signal_group.set(message_signal_group).unwrap();
+
+            let interaction_info_signal_group =
+                glib::SignalGroup::new::<model::MessageInteractionInfo>();
+            for property in ["reply-count", "reply-info"] {
+                interaction_info_signal_group.connect_notify_local(
+                    Some(property),
+                    clone!(
+                        #[weak]
+                        obj,
+                        move |_, _| {
+                            obj.update_comments_button();
+                        }
+                    ),
+                );
+            }
+            self.interaction_info_signal_group
+                .set(interaction_info_signal_group)
+                .unwrap();
+
+            let mut comments_avatars = Vec::with_capacity(MAX_COMMENTS_AVATARS);
+            for _ in 0..MAX_COMMENTS_AVATARS {
+                let avatar = ui::Avatar::new();
+                avatar.set_size(COMMENTS_AVATAR_SIZE);
+                avatar.add_css_class("comments-avatar");
+                avatar.set_visible(false);
+                self.comments_avatars.append(&avatar);
+                comments_avatars.push(avatar);
+            }
+            self.comments_avatars_pool.replace(comments_avatars);
+
+            self.comments_button.connect_clicked(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.activate_action("message-row.open-thread", None).ok();
+                }
+            ));
             let gesture = gtk::GestureClick::builder()
                 .button(1)
                 .propagation_phase(gtk::PropagationPhase::Capture)
@@ -259,6 +344,25 @@ impl MessageBubble {
         imp.inline_keyboard.clear();
         imp.reactions.clear();
         imp.suffix_stack.set_visible(false);
+        imp.message.set(None);
+        imp.message_signal_group
+            .get()
+            .unwrap()
+            .set_target(None::<&model::Message>);
+        imp.interaction_info_signal_group
+            .get()
+            .unwrap()
+            .set_target(None::<&model::MessageInteractionInfo>);
+        imp.comments_button.set_visible(false);
+        imp.comments_avatars.set_visible(false);
+        imp.comments_fallback_icon.set_visible(true);
+        imp.comments_label.set_label("");
+        imp.comments_unread_dot.set_visible(false);
+        for avatar in imp.comments_avatars_pool.borrow().iter() {
+            avatar.set_item(None);
+            avatar.set_visible(false);
+            avatar.remove_css_class("overlapped");
+        }
     }
 
     /// Resets message-dependent state before binding a new message, while
@@ -282,6 +386,178 @@ impl MessageBubble {
         }
     }
 
+    pub(crate) fn thread(&self) -> Option<model::MessageThread> {
+        self.imp().thread.upgrade()
+    }
+
+    pub(crate) fn set_thread(&self, thread: Option<&model::MessageThread>) {
+        if self.thread().as_ref() == thread {
+            return;
+        }
+
+        self.imp().thread.set(thread);
+        if let Some(message) = self.imp().message.upgrade() {
+            self.update_comments_button();
+            self.update_reply_visibility(&message);
+        }
+        self.notify("thread");
+    }
+
+    fn is_thread_root_reply(&self, message: &model::Message) -> bool {
+        let Some(thread) = self.thread() else {
+            return false;
+        };
+        let Some(model::BoxedMessageReplyTo(tdlib::enums::MessageReplyTo::Message(reply_to))) =
+            message.reply_to()
+        else {
+            return false;
+        };
+
+        if thread.root_chat().is_some_and(|root_chat| {
+            (reply_to.chat_id == 0 || reply_to.chat_id == root_chat.id())
+                && reply_to.message_id == thread.root_message_id()
+        }) {
+            return true;
+        }
+
+        if let Some(chat) = thread.chat_() {
+            if (reply_to.chat_id == 0 || reply_to.chat_id == chat.id())
+                && reply_to.message_id == thread.message_thread_id()
+            {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn update_reply_visibility(&self, message: &model::Message) {
+        let imp = self.imp();
+        let has_reply = matches!(
+            message.reply_to(),
+            Some(model::BoxedMessageReplyTo(
+                tdlib::enums::MessageReplyTo::Message(_)
+            ))
+        );
+        let show_reply = has_reply && !self.is_thread_root_reply(message);
+
+        // Handle MessageReply, reusing the widget when the row is recycled or
+        // its content is updated.
+        if show_reply {
+            let reply = {
+                let mut message_reply = imp.message_reply.borrow_mut();
+                if let Some(reply) = message_reply.as_ref() {
+                    reply.clone()
+                } else {
+                    let reply = ui::MessageReply::new(message);
+                    *message_reply = Some(reply.clone());
+                    reply
+                }
+            };
+            reply.set_message(message);
+
+            // FIXME: Do not show message reply when message is being deleted
+            reply.set_visible(true);
+            if imp.message_reply_bin.child().is_none() {
+                imp.message_reply_bin.set_child(Some(&reply));
+            }
+
+            self.add_css_class("with-reply");
+        } else {
+            if imp.message_reply_bin.child().is_some() {
+                if let Some(reply) = imp.message_reply.borrow().as_ref() {
+                    reply.clear();
+                    reply.set_visible(false);
+                    imp.message_reply_bin.set_child(gtk::Widget::NONE);
+                }
+            }
+
+            self.remove_css_class("with-reply");
+        }
+    }
+
+    fn update_comments_button(&self) {
+        let imp = self.imp();
+        let Some(message) = imp.message.upgrade() else {
+            imp.comments_button.set_visible(false);
+            return;
+        };
+        let is_channel_post = matches!(
+            message.chat_().chat_type(),
+            model::ChatType::Supergroup(data) if data.is_channel()
+        );
+        let is_discussion = self.thread().is_some();
+        let interaction_info = message.interaction_info();
+        let count = interaction_info.reply_count();
+        let visible =
+            !is_discussion && count > 0 && (is_channel_post || message.can_get_message_thread());
+        if !visible {
+            imp.comments_button.set_visible(false);
+            return;
+        }
+
+        let count_text = count.to_string();
+        let label = ngettext_f(
+            "{count} Comment",
+            "{count} Comments",
+            count,
+            &[("count", &count_text)],
+        );
+        imp.comments_label.set_label(&label);
+
+        let reply_info = interaction_info.reply_info_data();
+        let session = message.chat_().session_();
+        let mut recent_repliers: Vec<glib::Object> = Vec::new();
+        if let Some(reply_info) = &reply_info {
+            for sender in &reply_info.recent_replier_ids {
+                let item: Option<glib::Object> = match sender {
+                    tdlib::enums::MessageSender::User(data) => {
+                        session.try_user(data.user_id).map(|user| user.upcast())
+                    }
+                    tdlib::enums::MessageSender::Chat(data) => {
+                        session.try_chat(data.chat_id).map(|chat| chat.upcast())
+                    }
+                };
+                if let Some(item) = item {
+                    recent_repliers.push(item);
+                    if recent_repliers.len() >= MAX_COMMENTS_AVATARS {
+                        break;
+                    }
+                }
+            }
+        }
+
+        for (index, avatar) in imp.comments_avatars_pool.borrow().iter().enumerate() {
+            if let Some(item) = recent_repliers.get(index) {
+                avatar.set_item(Some(item.clone()));
+                avatar.set_visible(true);
+                if index == 0 {
+                    avatar.remove_css_class("overlapped");
+                } else {
+                    avatar.add_css_class("overlapped");
+                }
+            } else {
+                avatar.set_item(None);
+                avatar.set_visible(false);
+                avatar.remove_css_class("overlapped");
+            }
+        }
+
+        let has_avatars = !recent_repliers.is_empty();
+        imp.comments_avatars.set_visible(has_avatars);
+        imp.comments_fallback_icon.set_visible(!has_avatars);
+
+        // A zero read cursor means the thread was never opened, so don't
+        // show the dot until there is a real read position to compare against.
+        let has_unread = reply_info.is_some_and(|reply_info| {
+            reply_info.last_read_inbox_message_id != 0
+                && reply_info.last_message_id != 0
+                && reply_info.last_read_inbox_message_id < reply_info.last_message_id
+        });
+        imp.comments_unread_dot.set_visible(has_unread);
+        imp.comments_button.set_visible(true);
+    }
+
     pub(crate) fn update_from_message(&self, message: &model::Message, force_hide_sender: bool) {
         let imp = self.imp();
 
@@ -289,6 +565,16 @@ impl MessageBubble {
             imp.message_caption
                 .set_session(Some(message.chat_().session_()));
         }
+        imp.message.set(Some(message));
+        imp.message_signal_group
+            .get()
+            .unwrap()
+            .set_target(Some(message));
+        imp.interaction_info_signal_group
+            .get()
+            .unwrap()
+            .set_target(Some(&message.interaction_info()));
+        self.update_comments_button();
         {
             imp.indicators.set_message(message.upcast_ref());
         }
@@ -338,46 +624,7 @@ impl MessageBubble {
             None
         };
 
-        {
-            // Handle MessageReply, reusing the widget when the row is recycled or
-            // its content is updated.
-            if matches!(
-                message.reply_to(),
-                Some(model::BoxedMessageReplyTo(
-                    tdlib::enums::MessageReplyTo::Message(_)
-                ))
-            ) {
-                let reply = {
-                    let mut message_reply = imp.message_reply.borrow_mut();
-                    if let Some(reply) = message_reply.as_ref() {
-                        reply.clone()
-                    } else {
-                        let reply = ui::MessageReply::new(message);
-                        *message_reply = Some(reply.clone());
-                        reply
-                    }
-                };
-                reply.set_message(message);
-
-                // FIXME: Do not show message reply when message is being deleted
-                reply.set_visible(true);
-                if imp.message_reply_bin.child().is_none() {
-                    imp.message_reply_bin.set_child(Some(&reply));
-                }
-
-                self.add_css_class("with-reply");
-            } else {
-                if imp.message_reply_bin.child().is_some() {
-                    if let Some(reply) = imp.message_reply.borrow().as_ref() {
-                        reply.clear();
-                        reply.set_visible(false);
-                        imp.message_reply_bin.set_child(gtk::Widget::NONE);
-                    }
-                }
-
-                self.remove_css_class("with-reply");
-            }
-        }
+        self.update_reply_visibility(message);
 
         imp.sender_user
             .replace(show_sender.and_then(|_| sender_label_user(message)));

@@ -69,9 +69,9 @@ mod imp {
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_history.ui")]
     pub(crate) struct ChatHistory {
-        pub(super) chat: glib::WeakRef<model::Chat>,
-        pub(super) topic: glib::WeakRef<model::ForumTopic>,
+        pub(super) context: RefCell<Option<model::ChatHistoryContext>>,
         pub(super) model: RefCell<Option<model::ChatHistoryModel>>,
+        pub(super) context_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) supergroup_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) topic_signal_group: OnceCell<glib::SignalGroup>,
@@ -115,6 +115,8 @@ mod imp {
             )>,
         >,
         #[template_child]
+        pub(super) header_bar: TemplateChild<adw::HeaderBar>,
+        #[template_child]
         pub(super) title_stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub(super) window_title: TemplateChild<adw::WindowTitle>,
@@ -134,6 +136,8 @@ mod imp {
         pub(super) chat_action_bar: TemplateChild<ui::ChatActionBar>,
         #[template_child]
         pub(super) topic_bar: TemplateChild<ui::ForumTopicBar>,
+        #[template_child]
+        pub(super) back_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub(super) search_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -203,6 +207,17 @@ mod imp {
                     widget.jump_to_message(message_id);
                 },
             );
+            klass.install_action(
+                "chat-history.open-thread",
+                Some(glib::VariantTy::INT64),
+                move |widget, _, variant| {
+                    let message_id = variant.and_then(|v| v.get()).unwrap();
+                    widget.open_thread(message_id);
+                },
+            );
+            klass.install_action("chat-history.close-thread", None, move |widget, _, _| {
+                widget.emit_by_name::<()>("thread-closed", &[]);
+            });
             klass.install_action_async(
                 "chat-history.leave-chat",
                 None,
@@ -275,6 +290,10 @@ mod imp {
                     glib::subclass::Signal::builder("topic-selected")
                         .param_types([model::ForumTopic::static_type()])
                         .build(),
+                    glib::subclass::Signal::builder("thread-requested")
+                        .param_types([i64::static_type(), i64::static_type()])
+                        .build(),
+                    glib::subclass::Signal::builder("thread-closed").build(),
                 ]
             })
         }
@@ -283,11 +302,17 @@ mod imp {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
                 vec![
-                    glib::ParamSpecObject::builder::<model::Chat>("chat")
+                    glib::ParamSpecObject::builder::<model::ChatHistoryContext>("context")
                         .explicit_notify()
                         .build(),
+                    glib::ParamSpecObject::builder::<model::Chat>("chat")
+                        .read_only()
+                        .build(),
                     glib::ParamSpecObject::builder::<model::ForumTopic>("topic")
-                        .explicit_notify()
+                        .read_only()
+                        .build(),
+                    glib::ParamSpecObject::builder::<model::MessageThread>("thread")
+                        .read_only()
                         .build(),
                     glib::ParamSpecBoolean::builder("sticky")
                         .read_only()
@@ -303,13 +328,9 @@ mod imp {
             let obj = self.obj();
 
             match pspec.name() {
-                "chat" => {
-                    let chat = value.get().unwrap();
-                    obj.set_chat(chat);
-                }
-                "topic" => {
-                    let topic = value.get().unwrap();
-                    obj.set_topic(topic);
+                "context" => {
+                    let context = value.get().unwrap();
+                    obj.set_context(context);
                 }
                 "sticky" => obj.set_sticky(value.get().unwrap()),
                 _ => unimplemented!(),
@@ -320,8 +341,10 @@ mod imp {
             let obj = self.obj();
 
             match pspec.name() {
+                "context" => obj.context().to_value(),
                 "chat" => obj.chat().to_value(),
                 "topic" => obj.topic().to_value(),
+                "thread" => obj.thread().to_value(),
                 "sticky" => obj.sticky().to_value(),
                 "highlighted-message-id" => obj.highlighted_message_id().to_value(),
                 _ => unimplemented!(),
@@ -528,8 +551,10 @@ mod imp {
                 }
             }
 
-            if let Some(chat) = obj.chat() {
-                perform_chat_action(&chat, tdlib::functions::close_chat);
+            if let Some(context) = obj.context() {
+                for chat in context.chats() {
+                    perform_chat_action(&chat, tdlib::functions::close_chat);
+                }
             }
         }
     }
@@ -582,7 +607,7 @@ impl ChatHistory {
     }
 
     fn open_search(&self, query: Option<&str>) {
-        let Some(chat) = self.chat() else {
+        let Some(context) = self.context() else {
             return;
         };
         if self.imp().model.borrow().is_none() {
@@ -606,7 +631,7 @@ impl ChatHistory {
 
         let query = query.unwrap_or_default();
         imp.search_active.set(true);
-        imp.search_results.set_channel(&chat, self.topic().as_ref());
+        imp.search_results.set_context(&context);
         self.clear_search_navigation();
         imp.search_entry.set_text(query);
         self.cancel_search_debounce();
@@ -757,12 +782,13 @@ impl ChatHistory {
     fn update_search_navigation_ui(&self) {
         let imp = self.imp();
         if !imp.search_active.get() {
-            imp.title_stack
-                .set_visible_child_name(if self.topic().is_some() {
+            imp.title_stack.set_visible_child_name(
+                if self.topic().is_some() || self.thread().is_some() {
                     "topic"
                 } else {
                     "chat"
-                });
+                },
+            );
             imp.search_button.set_visible(true);
             imp.menu_button.set_visible(true);
             imp.search_results_backdrop.set_visible(false);
@@ -856,10 +882,9 @@ impl ChatHistory {
             return;
         };
 
-        let Some(chat) = self.chat() else {
+        let Some(context) = self.context() else {
             return;
         };
-        let topic = self.topic();
 
         imp.search_loading_older.set(true);
         self.update_search_navigation_ui();
@@ -868,13 +893,8 @@ impl ChatHistory {
             #[weak(rename_to = obj)]
             self,
             async move {
-                let result = chat
-                    .search_messages(
-                        &query,
-                        topic.as_ref(),
-                        Some(cursor.as_str()),
-                        SEARCH_PAGE_SIZE,
-                    )
+                let result = context
+                    .search_messages(&query, Some(cursor.as_str()), SEARCH_PAGE_SIZE)
                     .await;
 
                 let imp = obj.imp();
@@ -1017,9 +1037,10 @@ impl ChatHistory {
     }
 
     fn open_info_dialog(&self) {
-        let Some(chat) = self.chat() else {
+        let Some(context) = self.context() else {
             return;
         };
+        let chat = context.header_chat();
 
         if let Some(user) = chat.chat_type().user() {
             if let Some(session) = self
@@ -1035,29 +1056,30 @@ impl ChatHistory {
     }
 
     async fn show_leave_chat_dialog(&self) {
-        if let Some(chat) = self.chat() {
-            let dialog = adw::AlertDialog::new(
-                Some(&gettext("Leave chat?")),
-                Some(&gettext("Do you want to leave this chat?")),
-            );
-            dialog.add_responses(&[("no", &gettext("_No")), ("yes", &gettext("_Yes"))]);
-            dialog.set_default_response(Some("no"));
-            dialog.set_close_response("no");
-            dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
+        let Some(context) = self.context().filter(|context| !context.is_thread()) else {
+            return;
+        };
+        let chat = context.chat();
+        let dialog = adw::AlertDialog::new(
+            Some(&gettext("Leave chat?")),
+            Some(&gettext("Do you want to leave this chat?")),
+        );
+        dialog.add_responses(&[("no", &gettext("_No")), ("yes", &gettext("_Yes"))]);
+        dialog.set_default_response(Some("no"));
+        dialog.set_close_response("no");
+        dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
 
-            if dialog
-                .choose_future(Some(&self.parent_window().unwrap()))
-                .await
-                == "yes"
-            {
-                match tdlib::functions::leave_chat(chat.id(), chat.session_().client_().id()).await
-                {
-                    Ok(_) => {
-                        // Unselect recently left chat
-                        utils::ancestor::<_, ui::Session>(self).unselect_chat();
-                    }
-                    Err(e) => log::warn!("Failed to leave chat: {:?}", e),
+        if dialog
+            .choose_future(Some(&self.parent_window().unwrap()))
+            .await
+            == "yes"
+        {
+            match tdlib::functions::leave_chat(chat.id(), chat.session_().client_().id()).await {
+                Ok(_) => {
+                    // Unselect recently left chat
+                    utils::ancestor::<_, ui::Session>(self).unselect_chat();
                 }
+                Err(e) => log::warn!("Failed to leave chat: {:?}", e),
             }
         }
     }
@@ -1252,12 +1274,55 @@ impl ChatHistory {
         self.imp().chat_action_bar.handle_paste_action();
     }
 
+    pub(crate) fn context(&self) -> Option<model::ChatHistoryContext> {
+        self.imp().context.borrow().clone()
+    }
+
     pub(crate) fn chat(&self) -> Option<model::Chat> {
-        self.imp().chat.upgrade()
+        self.context().map(|context| context.chat())
     }
 
     pub(crate) fn topic(&self) -> Option<model::ForumTopic> {
-        self.imp().topic.upgrade()
+        self.context().and_then(|context| context.forum_topic())
+    }
+
+    pub(crate) fn thread(&self) -> Option<model::MessageThread> {
+        self.context().and_then(|context| context.thread())
+    }
+
+    fn open_thread(&self, message_id: i64) {
+        let Some(context) = self.context() else {
+            return;
+        };
+        let Some(message) = context.chat().message(message_id) else {
+            return;
+        };
+        let root_chat = message.chat_();
+        self.emit_by_name::<()>("thread-requested", &[&root_chat.id(), &message.id()]);
+    }
+
+    pub(crate) fn connect_thread_requested<F: Fn(&Self, i64, i64) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("thread-requested", true, move |values| {
+            let obj = values[0].get().unwrap();
+            let chat_id = values[1].get::<i64>().unwrap();
+            let message_id = values[2].get::<i64>().unwrap();
+            f(&obj, chat_id, message_id);
+            None
+        })
+    }
+
+    pub(crate) fn connect_thread_closed<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("thread-closed", true, move |values| {
+            let obj = values[0].get().unwrap();
+            f(&obj);
+            None
+        })
     }
 
     pub(crate) fn connect_topic_deleted<F: Fn(&Self) + 'static>(
@@ -1286,14 +1351,18 @@ impl ChatHistory {
     fn setup_signal_groups(&self) {
         let imp = self.imp();
 
+        let context_signal_group = glib::SignalGroup::new::<model::ChatHistoryContext>();
+        let weak_obj = self.downgrade();
+        context_signal_group.connect_local("state-changed", false, move |_: &[glib::Value]| {
+            if let Some(obj) = weak_obj.upgrade() {
+                obj.update_unread_count_label();
+            }
+            None
+        });
+        imp.context_signal_group.set(context_signal_group).unwrap();
+
         let chat_signal_group = glib::SignalGroup::new::<model::Chat>();
-        for property in [
-            "unread-count",
-            "title",
-            "permissions",
-            "is-forum",
-            "view-as-topics",
-        ] {
+        for property in ["title", "permissions", "is-forum", "view-as-topics"] {
             chat_signal_group.connect_notify_local(
                 Some(property),
                 clone!(
@@ -1330,7 +1399,6 @@ impl ChatHistory {
             "icon-custom-emoji-id",
             "is-closed",
             "is-pinned",
-            "unread-count",
             "is-created-by-me",
         ] {
             topic_signal_group.connect_notify_local(
@@ -1348,13 +1416,10 @@ impl ChatHistory {
     }
 
     fn update_unread_count_label(&self) {
-        let count = if let Some(topic) = self.topic() {
-            topic.unread_count()
-        } else if let Some(chat) = self.chat() {
-            chat.unread_count()
-        } else {
-            0
-        };
+        let count = self
+            .context()
+            .map(|context| context.unread_count())
+            .unwrap_or(0);
 
         let label = &self.imp().unread_count_label;
         if count > 0 {
@@ -1369,7 +1434,17 @@ impl ChatHistory {
     fn update_topic_header(&self) {
         let imp = self.imp();
 
-        if let Some(topic) = self.topic() {
+        if self.thread().is_some() {
+            imp.title_stack.set_visible_child_name("topic");
+            if let Some(root_chat) = self.context().map(|context| context.header_chat()) {
+                imp.topic_icon.set_item(Some(root_chat.clone().upcast()));
+                imp.topic_title_label.set_label(&gettext("Comments"));
+
+                let subtitle = root_chat.title();
+                imp.topic_subtitle_label.set_label(&subtitle);
+                imp.topic_subtitle_label.set_visible(!subtitle.is_empty());
+            }
+        } else if let Some(topic) = self.topic() {
             imp.title_stack.set_visible_child_name("topic");
             imp.topic_icon.set_item(Some(topic.clone().upcast()));
             imp.topic_title_label.set_label(&topic.name());
@@ -1388,6 +1463,14 @@ impl ChatHistory {
             imp.title_stack.set_visible_child_name("chat");
             imp.topic_icon.set_item(None);
         }
+
+        let has_thread = self.thread().is_some();
+        imp.back_button.set_visible(has_thread);
+        // In a thread the custom back button returns to the chat first. Hide
+        // the header bar's navigation back button so there is only one back
+        // button; once the thread is closed, the navigation back button
+        // returns to the chat list in compact mode.
+        imp.header_bar.set_show_back_button(!has_thread);
 
         self.update_unread_count_label();
         self.update_topic_actions();
@@ -1419,9 +1502,24 @@ impl ChatHistory {
         self.action_set_enabled("chat-history.delete-topic", has_topic && can_delete);
         self.action_set_enabled(
             "chat-history.view-as-topics",
-            self.chat()
-                .is_some_and(|chat| chat.is_forum() && !chat.view_as_topics()),
+            self.context().is_some_and(|context| {
+                context.is_chat() && context.chat().is_forum() && !context.chat().view_as_topics()
+            }),
         );
+
+        let can_leave = self
+            .context()
+            .filter(|context| !context.is_thread())
+            .is_some_and(|context| match context.chat().chat_type() {
+                model::ChatType::BasicGroup(data) => {
+                    data.status().0 != tdlib::enums::ChatMemberStatus::Left
+                }
+                model::ChatType::Supergroup(data) => {
+                    data.status().0 != tdlib::enums::ChatMemberStatus::Left
+                }
+                _ => false,
+            });
+        self.action_set_enabled("chat-history.leave-chat", can_leave);
     }
 
     async fn delete_topic(&self) {
@@ -1456,164 +1554,137 @@ impl ChatHistory {
         self.clear_viewed_message_ids();
     }
 
-    /// Opens or closes the chat in TDLib. While a chat is opened in TDLib,
-    /// no notifications are created for it.
+    /// Opens or closes the chats of the current context in TDLib. While a
+    /// chat is opened in TDLib, no notifications are created for it.
     pub(crate) fn set_chat_open(&self, open: bool) {
-        if let Some(chat) = self.chat() {
-            if open {
-                perform_chat_action(&chat, tdlib::functions::open_chat);
-            } else {
-                perform_chat_action(&chat, tdlib::functions::close_chat);
+        if let Some(context) = self.context() {
+            for chat in context.chats() {
+                if open {
+                    perform_chat_action(&chat, tdlib::functions::open_chat);
+                } else {
+                    perform_chat_action(&chat, tdlib::functions::close_chat);
+                }
             }
         }
     }
 
-    pub(crate) fn set_chat(&self, chat: Option<&model::Chat>) {
-        let old_chat = self.chat();
-        if chat == old_chat.as_ref() {
+    pub(crate) fn set_context(&self, context: Option<&model::ChatHistoryContext>) {
+        let old_context = self.context();
+        let same_context = match (&old_context, context) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old.same_target(new),
+            _ => false,
+        };
+        if same_context {
             return;
         }
 
         let imp = self.imp();
-
         self.reset_search_state();
-
-        // A different chat has different topics.
-        if self.topic().is_some() {
-            self.set_topic(None);
-        }
-
-        // Stored jump positions belong to the old chat.
         imp.jump_stack.borrow_mut().clear();
         imp.jump_anchor_seen.set(false);
 
-        if let Some(chat) = old_chat {
-            perform_chat_action(chat.as_ref(), tdlib::functions::close_chat);
+        let old_chats = old_context
+            .as_ref()
+            .map(model::ChatHistoryContext::chats)
+            .unwrap_or_default();
+        let new_chats = context
+            .map(model::ChatHistoryContext::chats)
+            .unwrap_or_default();
+        for chat in &old_chats {
+            if !new_chats.iter().any(|new_chat| new_chat.id() == chat.id()) {
+                perform_chat_action(chat, tdlib::functions::close_chat);
+            }
+        }
+        for chat in &new_chats {
+            if !old_chats.iter().any(|old_chat| old_chat.id() == chat.id()) {
+                perform_chat_action(chat, tdlib::functions::open_chat);
+            }
         }
 
-        imp.chat.set(chat);
-        imp.chat_signal_group.get().unwrap().set_target(chat);
-        let supergroup = chat.and_then(|chat| chat.chat_type().supergroup().cloned());
+        imp.context.replace(context.cloned());
+        imp.context_signal_group.get().unwrap().set_target(context);
+
+        let header_chat = context.map(|context| context.header_chat());
+        imp.chat_signal_group
+            .get()
+            .unwrap()
+            .set_target(header_chat.as_ref());
+        let supergroup = header_chat
+            .as_ref()
+            .and_then(|chat| chat.chat_type().supergroup().cloned());
         imp.supergroup_signal_group
             .get()
             .unwrap()
             .set_target(supergroup.as_ref());
-        imp.topic_bar.set_chat(chat);
 
-        if let Some(chat) = chat {
+        let topic = context.and_then(|context| context.forum_topic());
+        imp.topic_signal_group
+            .get()
+            .unwrap()
+            .set_target(topic.as_ref());
+        let topic_bar_chat = context
+            .filter(|context| !context.is_thread())
+            .map(|context| context.chat());
+        imp.topic_bar.set_chat(topic_bar_chat.as_ref());
+        imp.topic_bar.set_selected_topic(topic.as_ref());
+
+        if let Some(context) = context {
             log::debug!(
-                "Opening chat {} (unread_count = {}, anchor = {})",
-                chat.id(),
-                chat.unread_count(),
-                if chat.unread_count() > 0 {
-                    chat.last_read_inbox_message_id()
+                "Opening context chat={} (unread_count = {}, anchor = {})",
+                context.chat().id(),
+                context.unread_count(),
+                if context.unread_count() > 0 {
+                    context.last_read_inbox_message_id()
                 } else {
                     0
                 },
             );
-            self.action_set_enabled(
-                "chat-history.leave-chat",
-                match chat.chat_type() {
-                    model::ChatType::BasicGroup(data) => {
-                        data.status().0 != tdlib::enums::ChatMemberStatus::Left
-                    }
-                    model::ChatType::Supergroup(data) => {
-                        data.status().0 != tdlib::enums::ChatMemberStatus::Left
-                    }
-                    _ => false,
-                },
-            );
 
-            // Consume a pending cross-chat jump, if there is one. It is
-            // consumed regardless of whether it matches, so that a stale jump
-            // can't hijack a later chat selection.
             let pending_jump = imp.pending_jump.take();
-            if !chat.shows_topics() {
-                let model = if pending_jump.0 == chat.id() && pending_jump.1 != 0 {
-                    log::debug!("Opening chat {} at message {}", chat.id(), pending_jump.1);
-
-                    model::ChatHistoryModel::new_for_message(chat, None, pending_jump.1)
+            let shows_topic_list = context.is_chat() && context.chat().shows_topics();
+            if !shows_topic_list {
+                let model = if pending_jump.0 == context.chat().id() && pending_jump.1 != 0 {
+                    log::debug!(
+                        "Opening chat {} at message {}",
+                        context.chat().id(),
+                        pending_jump.1
+                    );
+                    model::ChatHistoryModel::new_for_message(context, pending_jump.1)
                 } else {
-                    model::ChatHistoryModel::new(chat, None)
+                    model::ChatHistoryModel::new(context)
                 };
-
-                self.set_history_model(chat, &model);
-            } else if pending_jump.0 == chat.id() && pending_jump.1 != 0 {
-                log::debug!(
-                    "Cannot jump directly to message {} in forum chat {}; showing topics",
-                    pending_jump.1,
-                    chat.id()
-                );
-            }
-
-            if chat.shows_topics() {
+                self.set_history_model(&model);
+            } else {
+                if pending_jump.0 == context.chat().id() && pending_jump.1 != 0 {
+                    log::debug!(
+                        "Cannot jump directly to message {} in forum chat {}; showing topics",
+                        pending_jump.1,
+                        context.chat().id()
+                    );
+                }
                 self.clear_history_model();
             }
-
-            perform_chat_action(chat, tdlib::functions::open_chat);
         } else {
             self.clear_history_model();
         }
 
         self.update_topic_header();
+        self.notify("context");
         self.notify("chat");
-    }
-
-    pub(crate) fn set_topic(&self, topic: Option<&model::ForumTopic>) {
-        let old_topic = self.topic();
-        if old_topic.as_ref() == topic {
-            return;
-        }
-
-        self.reset_search_state();
-
-        let imp = self.imp();
-        imp.topic.set(topic);
-        imp.topic_signal_group.get().unwrap().set_target(topic);
-        imp.topic_bar.set_selected_topic(topic);
-
-        if let Some(chat) = self.chat() {
-            if let Some(topic) = topic {
-                let model = model::ChatHistoryModel::new(&chat, Some(topic));
-                self.set_history_model(&chat, &model);
-            } else if chat.shows_topics() {
-                self.clear_history_model();
-            } else if old_topic.is_some() || imp.model.borrow().is_none() {
-                let model = model::ChatHistoryModel::new(&chat, None);
-                self.set_history_model(&chat, &model);
-            }
-        }
-
-        self.update_topic_header();
         self.notify("topic");
-    }
-
-    pub(crate) fn refresh_for_view_mode(&self) {
-        let Some(chat) = self.chat() else {
-            return;
-        };
-
-        let imp = self.imp();
-        if chat.shows_topics() {
-            if self.topic().is_none() {
-                self.clear_history_model();
-            }
-        } else if imp.model.borrow().is_none() {
-            let model = model::ChatHistoryModel::new(&chat, self.topic().as_ref());
-            self.set_history_model(&chat, &model);
-        }
-        self.update_topic_header();
+        self.notify("thread");
     }
 
     /// Creates the model shown by the list view, which wraps the chat history
     /// together with the sponsored messages, if needed.
     fn create_list_model(
         &self,
-        chat: &model::Chat,
+        context: &model::ChatHistoryContext,
         model: &model::ChatHistoryModel,
     ) -> gio::ListModel {
-        if matches!(chat.chat_type(), model::ChatType::Supergroup(supergroup) if supergroup.is_channel())
-        {
+        let chat = context.chat();
+        if context.supports_sponsored_messages() {
             let list = gio::ListStore::new::<gio::ListModel>();
 
             // We need to create a list here so that we can append the sponsored message
@@ -1623,7 +1694,7 @@ impl ChatHistory {
                 .sponsored_list
                 .replace(Some(sponsored_message_list.clone()));
             list.append(&sponsored_message_list);
-            self.request_sponsored_message(chat, &sponsored_message_list);
+            self.request_sponsored_message(&chat, &sponsored_message_list);
 
             list.append(model);
 
@@ -1671,8 +1742,8 @@ impl ChatHistory {
         // Show the unread messages below the anchor instead of the anchor itself
         if model.is_unread_anchor() && anchor_position.is_some() {
             let unread_count = self
-                .chat()
-                .map(|chat| chat.unread_count())
+                .context()
+                .map(|context| context.unread_count())
                 .unwrap_or_default();
             position = position.saturating_sub(unread_count as u32);
         }
@@ -1759,8 +1830,9 @@ impl ChatHistory {
     /// Otherwise, a window of messages is loaded around the anchor and the
     /// viewport is positioned at it, e.g. when opening a chat with unread
     /// messages or jumping to a specific message.
-    fn set_history_model(&self, chat: &model::Chat, model: &model::ChatHistoryModel) {
+    fn set_history_model(&self, model: &model::ChatHistoryModel) {
         let imp = self.imp();
+        let context = model.context();
 
         // Claim the loading flag synchronously, so that the scroll handler
         // can't start a concurrent load before the initial fill below had
@@ -1773,8 +1845,7 @@ impl ChatHistory {
         let generation = imp.fill_generation.get().wrapping_add(1);
         imp.fill_generation.set(generation);
 
-        let list_view_model = self.create_list_model(chat, model);
-        let start_at_newest = model.at_newest();
+        let list_view_model = self.create_list_model(&context, model);
 
         let widget = self.clone();
         let model_weak = model.downgrade();
@@ -1792,6 +1863,18 @@ impl ChatHistory {
                     return;
                 }
 
+                if let Some(model) = model_weak.upgrade() {
+                    if model.is_unread_anchor() && !model.at_newest() && model.context().is_thread()
+                    {
+                        model.validate_thread_anchor().await;
+                        if imp.fill_generation.get() != generation {
+                            log::debug!("Discarding stale chat history fill");
+                            return;
+                        }
+                    }
+                }
+                let start_at_newest = model_weak.upgrade().is_some_and(|m| m.at_newest());
+
                 log::debug!(
                     "Filling chat history (anchor = {}, at_newest = {start_at_newest}, is_unread_anchor = {})",
                     model_weak
@@ -1807,7 +1890,7 @@ impl ChatHistory {
                 let scrollbar = imp.scrolled_window.vscrollbar();
                 let mut installed = false;
 
-                if obj.chat().is_some() {
+                if obj.context().is_some() {
                     if let Some(model) = model_weak.upgrade() {
                         // Load the messages before installing the model, so
                         // that the previously shown history stays visible
@@ -1976,7 +2059,7 @@ impl ChatHistory {
                 );
                 scrollbar.set_visible(true);
 
-                if obj.chat().is_some() {
+                if obj.context().is_some() {
                     obj.view_messages();
                     if installed {
                         obj.maybe_load_more();
@@ -1999,7 +2082,7 @@ impl ChatHistory {
     }
 
     fn jump_to_message_with_highlight(&self, message_id: i64, highlight: bool) {
-        let Some(chat) = self.chat() else {
+        let Some(context) = self.context() else {
             return;
         };
 
@@ -2050,10 +2133,9 @@ impl ChatHistory {
             imp.pending_highlight.set(message_id);
         }
 
-        let model =
-            model::ChatHistoryModel::new_for_message(&chat, self.topic().as_ref(), message_id);
+        let model = model::ChatHistoryModel::new_for_message(&context, message_id);
 
-        self.set_history_model(&chat, &model);
+        self.set_history_model(&model);
     }
 
     /// Opens a link to a Telegram chat or message in the client, or falls
@@ -2140,19 +2222,23 @@ impl ChatHistory {
                 utils::open_uri(url);
                 return;
             }
-
-            if session.try_chat(chat_id).is_none() {
-                glib::timeout_future(std::time::Duration::from_millis(100)).await;
-            }
         }
 
-        let Some(chat) = session.try_chat(chat_id) else {
+        let Some(chat) = session.wait_for_chat(chat_id).await else {
             log::warn!("Chat {chat_id} is still not known after downloading it");
             utils::open_uri(url);
             return;
         };
 
         if self.chat().as_ref() == Some(&chat) {
+            return;
+        }
+        if self.thread().is_some_and(|thread| {
+            thread
+                .root_chat()
+                .is_some_and(|root_chat| root_chat.id() == chat.id())
+        }) {
+            self.emit_by_name::<()>("thread-closed", &[]);
             return;
         }
 
@@ -2191,17 +2277,7 @@ impl ChatHistory {
                     return;
                 }
 
-                // `updateNewChat` should have been processed by now, but retry
-                // once shortly, just in case.
-                let chat = match session.try_chat(chat_id) {
-                    Some(chat) => Some(chat),
-                    None => {
-                        glib::timeout_future(std::time::Duration::from_millis(100)).await;
-                        session.try_chat(chat_id)
-                    }
-                };
-
-                match chat {
+                match session.wait_for_chat(chat_id).await {
                     Some(chat) => obj.jump_to_message_in_chat_now(&chat, message_id),
                     None => log::warn!("Chat {chat_id} is still not known after downloading it"),
                 }
@@ -2219,9 +2295,18 @@ impl ChatHistory {
 
         let imp = self.imp();
 
-        // The chat is about to be switched. Ask `set_chat` to open the history
-        // at the message instead of at the chat's default position.
+        // The chat is about to be switched. Ask the context switch to open
+        // the history at the message instead of at its default position.
         imp.pending_jump.set((chat.id(), message_id));
+
+        if self.thread().is_some_and(|thread| {
+            thread
+                .root_chat()
+                .is_some_and(|root_chat| root_chat.id() == chat.id())
+        }) {
+            self.emit_by_name::<()>("thread-closed", &[]);
+            return;
+        }
 
         let session = utils::ancestor::<_, ui::Session>(self);
         session.select_chat(chat.id());
@@ -2295,7 +2380,8 @@ impl ChatHistory {
 
         let adj = imp.list_view.vadjustment().unwrap();
 
-        // The list is reversed: a small value means that the oldest loaded
+        // In both flows the oldest loaded message is at the top and the
+        // newest at the bottom: a small value means that the oldest loaded
         // message is visible, while a value close to the upper limit means
         // that the newest loaded message is visible.
         let near_oldest =
@@ -2349,7 +2435,7 @@ impl ChatHistory {
                             obj,
                             move || {
                                 let current = obj.imp().model.borrow().clone();
-                                if obj.chat().is_some()
+                                if obj.context().is_some()
                                     && current.is_some()
                                     && current == model_weak.upgrade()
                                 {
@@ -2372,7 +2458,7 @@ impl ChatHistory {
 
     /// Re-opens the history at the position stored in the jump history.
     fn restore_jump_position(&self, position: HistoryPosition) {
-        let Some(chat) = self.chat() else {
+        let Some(context) = self.context() else {
             return;
         };
 
@@ -2398,31 +2484,28 @@ impl ChatHistory {
             }
         }
 
-        let topic = self.topic();
         let model = match position {
-            HistoryPosition::Newest => {
-                model::ChatHistoryModel::new_at_newest(&chat, topic.as_ref())
-            }
+            HistoryPosition::Newest => model::ChatHistoryModel::new_at_newest(&context),
             HistoryPosition::Message {
                 id,
                 is_unread_anchor,
-            } => model::ChatHistoryModel::new_anchored(&chat, topic.as_ref(), id, is_unread_anchor),
+            } => model::ChatHistoryModel::new_anchored(&context, id, is_unread_anchor),
         };
 
-        self.set_history_model(&chat, &model);
+        self.set_history_model(&model);
     }
 
     /// Re-opens the history at the newest message of the chat, discarding
     /// the currently loaded window. Used when the newest messages are not
     /// loaded anymore, e.g. after jumping to an old message.
     fn go_to_newest(&self) {
-        let Some(chat) = self.chat() else {
+        let Some(context) = self.context() else {
             return;
         };
 
-        let model = model::ChatHistoryModel::new_at_newest(&chat, self.topic().as_ref());
+        let model = model::ChatHistoryModel::new_at_newest(&context);
 
-        self.set_history_model(&chat, &model);
+        self.set_history_model(&model);
     }
 
     /// Schedules a flush of the viewed messages with a short delay, so that
@@ -2451,8 +2534,8 @@ impl ChatHistory {
     pub(crate) fn view_messages(&self) {
         let imp = self.imp();
 
-        // The previously shown history may belong to another topic or chat
-        // while the new model is still loading.
+        // The previously shown history may belong to another context while
+        // the new model is still loading.
         if imp.is_loading_messages.get() {
             return;
         }
@@ -2460,17 +2543,19 @@ impl ChatHistory {
         if imp.viewed_message_ids_changed.get() {
             imp.viewed_message_ids_changed.set(false);
 
-            let chat = self.chat().unwrap();
+            let Some(context) = self.context() else {
+                return;
+            };
+            let chat = context.chat();
             let chat_id = chat.id();
             let client_id = chat.session_().client_().id();
-            let topic = self.topic();
+            let source = context.view_messages_source();
             let is_forum = chat.is_forum();
             let viewed_message_ids =
                 Vec::from_iter(imp.viewed_message_ids.borrow().iter().copied());
 
             log::debug!(
-                "Reporting {count} viewed messages to TDLib (chat_id = {chat_id}, topic = {:?})",
-                topic.as_ref().map(|topic| topic.id()),
+                "Reporting {count} viewed messages to TDLib (chat_id = {chat_id}, source = {source:?})",
                 count = viewed_message_ids.len(),
             );
 
@@ -2501,16 +2586,12 @@ impl ChatHistory {
                 vec![viewed_message_ids]
             };
 
-            let use_forum_topic_source = topic.is_some();
-
             utils::spawn(async move {
                 for message_ids in message_id_groups {
-                    let source = use_forum_topic_source
-                        .then_some(tdlib::enums::MessageSource::ForumTopicHistory);
                     if let Err(err) = tdlib::functions::view_messages(
                         chat_id,
                         message_ids,
-                        source,
+                        source.clone(),
                         true,
                         client_id,
                     )

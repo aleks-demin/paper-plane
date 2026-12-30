@@ -19,6 +19,7 @@ mod imp {
     pub(crate) struct ChatHistoryRow {
         /// An `ChatHistoryItem` or `SponsoredMessage`
         pub(super) item: RefCell<Option<glib::Object>>,
+        pub(super) thread: glib::WeakRef<model::MessageThread>,
         pub(super) highlight_handler:
             RefCell<Option<(glib::WeakRef<ui::ChatHistory>, glib::SignalHandlerId)>>,
     }
@@ -34,9 +35,14 @@ mod imp {
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
-                vec![glib::ParamSpecObject::builder::<glib::Object>("item")
-                    .explicit_notify()
-                    .build()]
+                vec![
+                    glib::ParamSpecObject::builder::<glib::Object>("item")
+                        .explicit_notify()
+                        .build(),
+                    glib::ParamSpecObject::builder::<model::MessageThread>("thread")
+                        .explicit_notify()
+                        .build(),
+                ]
             })
         }
 
@@ -45,6 +51,10 @@ mod imp {
 
             match pspec.name() {
                 "item" => obj.set_item(value.get().unwrap()),
+                "thread" => {
+                    let thread = value.get::<Option<model::MessageThread>>().unwrap();
+                    obj.set_thread(thread.as_ref());
+                }
                 _ => unimplemented!(),
             }
         }
@@ -54,6 +64,7 @@ mod imp {
 
             match pspec.name() {
                 "item" => obj.item().to_value(),
+                "thread" => obj.thread().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -62,7 +73,19 @@ mod imp {
     impl WidgetImpl for ChatHistoryRow {
         fn map(&self) {
             self.parent_map();
-            self.obj().connect_highlight();
+            let obj = self.obj();
+
+            // The list item factory template can't look up the enclosing
+            // `ChatHistory` in its builder scope, so obtain the thread from
+            // the ancestor once the row is attached to the list view.
+            if let Some(chat_history) = obj
+                .ancestor(ui::ChatHistory::static_type())
+                .and_downcast::<ui::ChatHistory>()
+            {
+                obj.set_thread(chat_history.thread().as_ref());
+            }
+
+            obj.connect_highlight();
             self.perform_history_action(ui::ChatHistory::add_to_viewed_message_ids);
         }
 
@@ -119,6 +142,25 @@ impl ChatHistoryRow {
 
     pub(crate) fn item(&self) -> Option<glib::Object> {
         self.imp().item.borrow().to_owned()
+    }
+
+    pub(crate) fn thread(&self) -> Option<model::MessageThread> {
+        self.imp().thread.upgrade()
+    }
+
+    pub(crate) fn set_thread(&self, thread: Option<&model::MessageThread>) {
+        if self.thread().as_ref() == thread {
+            return;
+        }
+
+        self.imp().thread.set(thread);
+        if let Some(child) = self
+            .child()
+            .and_then(|w| w.downcast::<ui::MessageRow>().ok())
+        {
+            child.set_thread(thread);
+        }
+        self.notify("thread");
     }
 
     pub(crate) fn set_item(&self, item: Option<glib::Object>) {
@@ -286,9 +328,13 @@ impl ChatHistoryRow {
             .child()
             .and_then(|w| w.downcast::<ui::MessageRow>().ok())
         {
-            Some(child) => child.set_message(message),
+            Some(child) => {
+                child.set_message(message);
+                child.set_thread(self.thread().as_ref());
+            }
             None => {
                 let child = ui::MessageRow::new(&message);
+                child.set_thread(self.thread().as_ref());
                 self.set_child(Some(&child));
             }
         }

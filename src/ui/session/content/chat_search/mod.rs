@@ -39,8 +39,7 @@ mod imp {
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_search/mod.ui")]
     pub(crate) struct ChatSearchResults {
-        pub(super) chat: glib::WeakRef<model::Chat>,
-        pub(super) topic: glib::WeakRef<model::ForumTopic>,
+        pub(super) context: RefCell<Option<model::ChatHistoryContext>>,
         /// Incremented whenever a new search starts or the results are reset,
         /// so that results of superseded requests are discarded.
         pub(super) generation: Cell<u64>,
@@ -167,13 +166,15 @@ impl ChatSearchResults {
         self.emit_by_name::<()>("loading-changed", &[&loading]);
     }
 
-    /// Sets the chat and topic to search in and clears previous results.
-    pub(crate) fn set_channel(&self, chat: &model::Chat, topic: Option<&model::ForumTopic>) {
+    /// Sets the context to search in and clears previous results.
+    pub(crate) fn set_context(&self, context: &model::ChatHistoryContext) {
         let imp = self.imp();
-        imp.chat.set(Some(chat));
-        imp.topic.set(topic);
+        imp.context.replace(Some(context.clone()));
 
-        if topic.is_some() {
+        if context.is_thread() {
+            imp.initial_status
+                .set_description(Some(&gettext("Search all messages in this discussion.")));
+        } else if context.forum_topic().is_some() {
             imp.initial_status
                 .set_description(Some(&gettext("Search all messages in this topic.")));
         } else {
@@ -308,10 +309,9 @@ impl ChatSearchResults {
 
     fn request_page(&self, from_cursor: Option<String>, query: String, append: bool) {
         let imp = self.imp();
-        let Some(chat) = imp.chat.upgrade() else {
+        let Some(context) = imp.context.borrow().clone() else {
             return;
         };
-        let topic = imp.topic.upgrade();
         let generation = imp.generation.get();
 
         if append {
@@ -323,8 +323,8 @@ impl ChatSearchResults {
             #[weak(rename_to = obj)]
             self,
             async move {
-                let result = chat
-                    .search_messages(&query, topic.as_ref(), from_cursor.as_deref(), PAGE_SIZE)
+                let result = context
+                    .search_messages(&query, from_cursor.as_deref(), PAGE_SIZE)
                     .await;
 
                 let imp = obj.imp();

@@ -317,6 +317,35 @@ messagereactions {
   margin-top: 3px;
 }
 
+messagebubble button.comments-button {
+  margin-top: 4px;
+  padding: 2px 8px;
+  min-height: 0;
+  border-radius: 12px;
+  font-size: 8pt;
+}
+
+messagebubble button.comments-button image {
+  -gtk-icon-size: 14px;
+}
+
+messagebubble .comments-avatars avatar.comments-avatar {
+  box-shadow: 0 0 0 2px white;
+}
+
+messagebubble.outgoing .comments-avatars avatar.comments-avatar {
+  box-shadow: 0 0 0 2px #ddecff;
+}
+
+messagebubble .comments-avatars avatar.comments-avatar.overlapped {
+  margin-left: -7px;
+}
+
+messagebubble .comments-unread-dot {
+  color: @accent_bg_color;
+  font-size: 7pt;
+}
+
 messagereactions > button.reaction-chip {
   padding: 2px 8px;
   border-radius: 12px;

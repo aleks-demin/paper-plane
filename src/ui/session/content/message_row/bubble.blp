@@ -52,5 +52,34 @@ template $PaplMessageBubble {
     $PaplMessageReactions reactions {
       visible: false;
     }
+
+    Button comments_button {
+      visible: false;
+      halign: start;
+      styles ["flat", "comments-button"]
+
+      Box {
+        spacing: 5;
+
+        Box comments_avatars {
+          visible: false;
+          spacing: 0;
+          styles ["comments-avatars"]
+        }
+
+        Image comments_fallback_icon {
+          icon-name: "mail-reply-sender-symbolic";
+        }
+
+        Label comments_label {}
+
+        Label comments_unread_dot {
+          label: "●";
+          visible: false;
+          valign: center;
+          styles ["comments-unread-dot"]
+        }
+      }
+    }
   }
 }

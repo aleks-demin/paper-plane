@@ -60,8 +60,7 @@ impl ChatActionBarState {
 /// Snapshot of the draft inputs taken synchronously before the message entry or
 /// action bar state is mutated by a chat/state switch.
 struct DraftSnapshot {
-    chat: model::Chat,
-    topic: Option<model::ForumTopic>,
+    context: model::ChatHistoryContext,
     reply_to_message_id: i64,
     formatted_text: Option<tdlib::types::FormattedText>,
     had_draft: bool,
@@ -73,8 +72,7 @@ mod imp {
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_action_bar.ui")]
     pub(crate) struct ChatActionBar {
-        pub(super) chat: glib::WeakRef<model::Chat>,
-        pub(super) topic: glib::WeakRef<model::ForumTopic>,
+        pub(super) context: RefCell<Option<model::ChatHistoryContext>>,
         pub(super) chat_action_in_cooldown: Cell<bool>,
         pub(super) state: Cell<ChatActionBarState>,
         pub(super) emoji_chooser: RefCell<Option<gtk::EmojiChooser>>,
@@ -152,12 +150,15 @@ mod imp {
                 None,
                 |widget, _, _| async move {
                     let chat = widget.chat().unwrap();
+                    let is_thread = widget.context().is_some_and(|context| context.is_thread());
                     match tdlib::functions::join_chat(chat.id(), chat.session_().client_().id())
                         .await
                     {
                         Ok(_) => {
-                            // Select chat recently joined by the user
-                            utils::ancestor::<_, ui::Session>(&widget).select_chat(chat.id());
+                            if !is_thread {
+                                // Select chat recently joined by the user
+                                utils::ancestor::<_, ui::Session>(&widget).select_chat(chat.id());
+                            }
                         }
                         Err(e) => {
                             log::warn!("Failed to join chat: {e:?}");
@@ -210,10 +211,7 @@ mod imp {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
                 vec![
-                    glib::ParamSpecObject::builder::<model::Chat>("chat")
-                        .explicit_notify()
-                        .build(),
-                    glib::ParamSpecObject::builder::<model::ForumTopic>("topic")
+                    glib::ParamSpecObject::builder::<model::ChatHistoryContext>("context")
                         .explicit_notify()
                         .build(),
                 ]
@@ -222,16 +220,17 @@ mod imp {
 
         fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
             match pspec.name() {
-                "chat" => self.obj().set_chat(value.get().unwrap()),
-                "topic" => self.obj().set_topic(value.get().unwrap()),
+                "context" => {
+                    let context = value.get().unwrap();
+                    self.obj().set_context(context);
+                }
                 _ => unimplemented!(),
             }
         }
 
         fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
             match pspec.name() {
-                "chat" => self.obj().chat().to_value(),
-                "topic" => self.obj().topic().to_value(),
+                "context" => self.obj().context().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -438,7 +437,7 @@ impl ChatActionBar {
             // If we were editing, go back to the previous state by loading the
             // draft message if we have one, otherwise just reset everything
             // and go back to the "Composing" state.
-            if let Some(draft_message) = self.chat().and_then(|c| c.draft_message()) {
+            if let Some(draft_message) = self.context().and_then(|c| c.draft_message()) {
                 self.load_draft_message(draft_message);
             } else {
                 self.reset();
@@ -463,8 +462,8 @@ impl ChatActionBar {
         // If the new state is "Editing", save the current
         // message composition state as draft message first
         if let ChatActionBarState::Editing(..) = state {
-            if let Some(chat) = self.chat() {
-                self.spawn_save_draft(&chat);
+            if let Some(context) = self.context() {
+                self.spawn_save_draft(&context);
             }
         }
 
@@ -715,7 +714,7 @@ impl ChatActionBar {
         ui::SendMediaWindow::new(
             &parent,
             &chat,
-            self.topic().as_ref(),
+            self.context().and_then(|context| context.message_topic()),
             items,
             self.imp().state.get().replying(),
         )
@@ -783,14 +782,14 @@ impl ChatActionBar {
             return;
         }
 
-        let Some(chat) = self.chat() else {
+        let Some(context) = self.context() else {
             return;
         };
-        let topic = self.topic();
-        if !chat.can_send_messages() || !topic.as_ref().is_none_or(|t| t.can_send_messages()) {
+        if !context.can_send_messages() {
             return;
         }
-        let topic_weak = topic.as_ref().map(|topic| topic.downgrade());
+        let chat = context.chat();
+        let topic = context.message_topic();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -798,15 +797,14 @@ impl ChatActionBar {
             #[weak]
             chat,
             async move {
-                let topic = topic_weak.as_ref().and_then(|weak| weak.upgrade());
-                let Some(message) = chat.latest_editable_message(topic.as_ref()).await else {
+                let Some(message) = chat.latest_editable_message(topic.clone()).await else {
                     return;
                 };
 
                 // Ignore the result if the chat, topic, state or message entry
                 // changed while the message was being looked up.
                 if obj.chat().as_ref() != Some(&chat)
-                    || obj.topic().as_ref() != topic.as_ref()
+                    || obj.context().and_then(|context| context.message_topic()) != topic
                     || obj.imp().state.get() != ChatActionBarState::Composing
                     || obj.imp().message_entry.formatted_text().is_some()
                 {
@@ -864,7 +862,8 @@ impl ChatActionBar {
     }
 
     async fn send_text_message(&self) {
-        if let Some(chat) = self.chat() {
+        if let Some(context) = self.context() {
+            let chat = context.chat();
             if let Some(message) = self.compose_text_message().await {
                 let client_id = chat.session_().client_().id();
                 let chat_id = chat.id();
@@ -885,7 +884,7 @@ impl ChatActionBar {
                 };
 
                 // Send the message
-                let topic_id = self.topic().map(|topic| topic.message_topic());
+                let topic_id = context.message_topic();
                 let result = tdlib::functions::send_message(
                     chat_id, topic_id, reply_to, None, message, client_id,
                 )
@@ -916,17 +915,12 @@ impl ChatActionBar {
     async fn toggle_mute(&self) {
         let chat = self.chat().unwrap();
         let mut notifications = chat.clone().notification_settings().0;
-        let default = chat.session_().channel_chats_notification_settings().0;
-        if default.mute_for == notifications.mute_for {
-            notifications.use_default_mute_for = false;
-            if notifications.mute_for == 0 {
-                let now = glib::DateTime::now_utc().unwrap().to_unix() as i32;
-                notifications.mute_for = i32::MAX - now
-            } else {
-                notifications.mute_for = 0
-            }
+        notifications.use_default_mute_for = false;
+        if self.is_chat_muted() {
+            notifications.mute_for = 0;
         } else {
-            notifications.use_default_mute_for = true;
+            let now = glib::DateTime::now_utc().unwrap().to_unix() as i32;
+            notifications.mute_for = i32::MAX - now;
         }
 
         let result = tdlib::functions::set_chat_notification_settings(
@@ -940,13 +934,8 @@ impl ChatActionBar {
         }
     }
 
-    fn draft_snapshot(&self, chat: &model::Chat) -> Option<DraftSnapshot> {
-        let topic = self.topic();
-        let can_send = topic.as_ref().map_or_else(
-            || chat.can_send_messages(),
-            |topic| topic.can_send_messages(),
-        );
-        if !can_send {
+    fn draft_snapshot(&self, context: &model::ChatHistoryContext) -> Option<DraftSnapshot> {
+        if !context.can_send_messages() {
             return None;
         }
 
@@ -960,22 +949,18 @@ impl ChatActionBar {
         } else {
             0
         };
-        let had_draft = match &topic {
-            Some(topic) => topic.draft_message().is_some(),
-            None => chat.draft_message().is_some(),
-        };
+        let had_draft = context.draft_message().is_some();
 
         Some(DraftSnapshot {
-            chat: chat.clone(),
-            topic,
+            context: context.clone(),
             reply_to_message_id,
             formatted_text,
             had_draft,
         })
     }
 
-    fn spawn_save_draft(&self, chat: &model::Chat) {
-        if let Some(snapshot) = self.draft_snapshot(chat) {
+    fn spawn_save_draft(&self, context: &model::ChatHistoryContext) {
+        if let Some(snapshot) = self.draft_snapshot(context) {
             Self::save_draft(snapshot);
         }
     }
@@ -983,13 +968,12 @@ impl ChatActionBar {
     fn save_draft(snapshot: DraftSnapshot) {
         utils::spawn(async move {
             let DraftSnapshot {
-                chat,
-                topic,
+                context,
                 reply_to_message_id,
                 formatted_text,
                 had_draft,
             } = snapshot;
-            let client_id = chat.session_().client_().id();
+            let client_id = context.chat().session_().client_().id();
             let reply_to = if reply_to_message_id != 0 {
                 Some(tdlib::enums::InputMessageReplyTo::Message(
                     tdlib::types::InputMessageReplyToMessage {
@@ -1037,15 +1021,7 @@ impl ChatActionBar {
             }
 
             // Save draft message
-            let topic_id = topic.map(|topic| topic.message_topic());
-            let result = tdlib::functions::set_chat_draft_message(
-                chat.id(),
-                topic_id,
-                draft_message,
-                client_id,
-            )
-            .await;
-            if let Err(e) = result {
+            if let Err(e) = context.set_draft_message(draft_message).await {
                 log::warn!("Error setting a draft message: {:?}", e);
             }
         });
@@ -1090,7 +1066,7 @@ impl ChatActionBar {
             // Send typing action
             let result = tdlib::functions::send_chat_action(
                 chat_id,
-                self.topic().map(|topic| topic.message_topic()),
+                self.context().and_then(|context| context.message_topic()),
                 Some(action),
                 client_id,
             )
@@ -1152,7 +1128,7 @@ impl ChatActionBar {
             ui::SendMediaWindow::new(
                 &parent,
                 &chat,
-                self.topic().as_ref(),
+                self.context().and_then(|context| context.message_topic()),
                 vec![item],
                 self.imp().state.get().replying(),
             )
@@ -1162,25 +1138,33 @@ impl ChatActionBar {
         Ok(())
     }
 
+    pub(crate) fn context(&self) -> Option<model::ChatHistoryContext> {
+        self.imp().context.borrow().clone()
+    }
+
     pub(crate) fn chat(&self) -> Option<model::Chat> {
-        self.imp().chat.upgrade()
+        self.context().map(|context| context.chat())
     }
 
     pub(crate) fn topic(&self) -> Option<model::ForumTopic> {
-        self.imp().topic.upgrade()
+        self.context().and_then(|context| context.forum_topic())
     }
 
-    fn set_chat(&self, chat: Option<&model::Chat>) {
-        let old_chat = self.chat();
-        if old_chat.as_ref() == chat {
+    fn set_context(&self, context: Option<&model::ChatHistoryContext>) {
+        let old_context = self.context();
+        let same_context = match (&old_context, context) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old.same_target(new),
+            _ => false,
+        };
+        if same_context {
             return;
         }
 
-        // Save the draft of the chat (or topic) we are leaving, while the
-        // message entry still holds its content and before it is replaced
-        // with the draft of the new chat below.
-        if let Some(old_chat) = old_chat {
-            self.spawn_save_draft(&old_chat);
+        // Save the draft of the context we are leaving before replacing the
+        // message entry with the draft of the new context.
+        if let Some(old_context) = old_context.as_ref() {
+            self.spawn_save_draft(old_context);
         }
 
         let imp = self.imp();
@@ -1189,52 +1173,18 @@ impl ChatActionBar {
             binding.unwatch();
         }
 
-        imp.chat.set(chat);
-        imp.topic.set(None);
+        imp.context.replace(context.cloned());
+        imp.message_entry
+            .set_chat(context.map(|context| context.chat()));
 
-        if let Some(chat) = chat {
-            if let Some(draft_message) = chat.draft_message() {
+        if let Some(context) = context {
+            if let Some(draft_message) = context.draft_message() {
                 self.load_draft_message(draft_message);
             } else {
                 self.reset();
             }
 
             imp.chat_action_in_cooldown.set(false);
-        }
-
-        self.update_stack_page();
-        self.update_signal_groups();
-
-        self.notify("chat");
-    }
-
-    fn set_topic(&self, topic: Option<&model::ForumTopic>) {
-        let old_topic = self.topic();
-        if old_topic.as_ref() == topic {
-            return;
-        }
-
-        // Save the draft of the topic we are leaving before replacing the
-        // message entry with the draft of the new topic.
-        if let (Some(chat), Some(_)) = (self.chat(), old_topic.as_ref()) {
-            self.spawn_save_draft(&chat);
-        }
-
-        let imp = self.imp();
-        imp.topic.set(topic);
-
-        if let Some(topic) = topic {
-            if let Some(draft_message) = topic.draft_message() {
-                self.load_draft_message(draft_message);
-            } else {
-                self.reset();
-            }
-        } else if let Some(chat) = self.chat() {
-            if let Some(draft_message) = chat.draft_message() {
-                self.load_draft_message(draft_message);
-            } else {
-                self.reset();
-            }
         } else {
             self.reset();
         }
@@ -1242,7 +1192,7 @@ impl ChatActionBar {
         self.update_stack_page();
         self.update_signal_groups();
 
-        self.notify("topic");
+        self.notify("context");
     }
 
     pub(crate) fn reply_to_message_id(&self, id: MessageId) {
@@ -1275,18 +1225,20 @@ impl ChatActionBar {
     }
 
     fn update_stack_page(&self) {
-        if let Some(chat) = self.chat() {
+        if let Some(context) = self.context() {
             let imp = self.imp();
-            let topic = self.topic();
+            let chat = context.chat();
+            let topic = context.forum_topic();
 
             imp.restriction_label
                 .set_label(&expressions::restriction_label(&chat, topic.as_ref()));
 
-            if let Some(topic) = &topic {
-                if !topic.can_send_messages() {
-                    imp.action_bar_stack.set_visible_child_name("restricted");
-                    return;
-                }
+            if topic
+                .as_ref()
+                .is_some_and(|topic| !topic.can_send_messages())
+            {
+                imp.action_bar_stack.set_visible_child_name("restricted");
+                return;
             }
 
             match chat.chat_type() {

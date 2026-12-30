@@ -159,6 +159,8 @@ mod imp {
     pub(crate) struct Row {
         /// A `model::Message` or `SponsoredMessage`
         pub(super) message: RefCell<Option<glib::Object>>,
+        /// The thread in which the message is displayed, if any.
+        pub(super) thread: glib::WeakRef<model::MessageThread>,
         pub(super) bubble: RefCell<Option<ui::MessageBubble>>,
         pub(super) bodies: RefCell<HashMap<ContentKind, gtk::Widget>>,
         pub(super) suffixes: RefCell<HashMap<ContentKind, gtk::Widget>>,
@@ -199,6 +201,9 @@ mod imp {
                 widget.open_active_body()
             });
             klass.install_action("message-row.edit", None, move |widget, _, _| widget.edit());
+            klass.install_action("message-row.open-thread", None, move |widget, _, _| {
+                widget.open_thread()
+            });
             klass.install_action("message-row.revoke-delete", None, move |widget, _, _| {
                 widget.show_delete_dialog(true)
             });
@@ -244,9 +249,14 @@ mod imp {
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
-                vec![glib::ParamSpecObject::builder::<glib::Object>("message")
-                    .explicit_notify()
-                    .build()]
+                vec![
+                    glib::ParamSpecObject::builder::<glib::Object>("message")
+                        .explicit_notify()
+                        .build(),
+                    glib::ParamSpecObject::builder::<model::MessageThread>("thread")
+                        .explicit_notify()
+                        .build(),
+                ]
             })
         }
 
@@ -255,6 +265,10 @@ mod imp {
 
             match pspec.name() {
                 "message" => obj.set_message(value.get().unwrap()),
+                "thread" => {
+                    let thread = value.get::<Option<model::MessageThread>>().unwrap();
+                    obj.set_thread(thread.as_ref());
+                }
                 _ => unimplemented!(),
             }
         }
@@ -264,6 +278,7 @@ mod imp {
 
             match pspec.name() {
                 "message" => obj.message().to_value(),
+                "thread" => obj.thread().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -432,6 +447,13 @@ impl Row {
         }
     }
 
+    fn open_thread(&self) {
+        if let Ok(message) = self.message().downcast::<model::Message>() {
+            self.activate_action("chat-history.open-thread", Some(&message.id().to_variant()))
+                .unwrap();
+        }
+    }
+
     fn show_reactions_chooser(&self) {
         let Ok(message) = self.message().downcast::<model::Message>() else {
             return;
@@ -517,6 +539,25 @@ impl Row {
         self.imp().message.borrow().clone().unwrap()
     }
 
+    pub(crate) fn thread(&self) -> Option<model::MessageThread> {
+        self.imp().thread.upgrade()
+    }
+
+    pub(crate) fn set_thread(&self, thread: Option<&model::MessageThread>) {
+        if self.thread().as_ref() == thread {
+            return;
+        }
+
+        self.imp().thread.set(thread);
+        if let Some(bubble) = self.imp().bubble.borrow().as_ref() {
+            bubble.set_thread(thread);
+        }
+        if self.imp().message.borrow().is_some() {
+            self.update_actions();
+        }
+        self.notify("thread");
+    }
+
     pub(crate) fn set_message(&self, message: glib::Object) {
         let imp = self.imp();
 
@@ -529,6 +570,13 @@ impl Row {
         }
 
         if let Some(message) = message.downcast_ref::<model::Message>() {
+            let is_channel_post = matches!(
+                message.chat_().chat_type(),
+                model::ChatType::Supergroup(data) if data.is_channel()
+            );
+            if is_channel_post || message.interaction_info().reply_count() > 0 {
+                message.fetch_properties();
+            }
             let show_avatar = if message.is_outgoing() {
                 false
             } else if message.chat_().is_own_chat() {
@@ -610,6 +658,7 @@ impl Row {
                 "can-be-edited",
                 "can-be-deleted-only-for-self",
                 "can-be-deleted-for-all-users",
+                "can-get-message-thread",
             ] {
                 let obj_weak = obj_weak.clone();
 
@@ -960,6 +1009,16 @@ impl Row {
     fn update_actions(&self) {
         self.action_set_enabled("message-row.reply", self.can_reply_to_message());
         self.action_set_enabled("message-row.edit", self.can_edit_message());
+        if let Some(message) = self.message().downcast_ref::<model::Message>() {
+            self.action_set_enabled(
+                "message-row.open-thread",
+                self.thread().is_none()
+                    && (message.can_get_message_thread()
+                        || message.interaction_info().reply_count() > 0),
+            );
+        } else {
+            self.action_set_enabled("message-row.open-thread", false);
+        }
 
         if let Some(message) = self.message().downcast_ref::<model::Message>() {
             self.action_set_enabled("message-row.delete", message.can_be_deleted_only_for_self());

@@ -77,6 +77,12 @@ mod imp {
         pub(super) can_be_deleted_only_for_self: Cell<bool>,
         #[property(get, set)]
         pub(super) can_be_deleted_for_all_users: Cell<bool>,
+        #[property(get, set)]
+        pub(super) can_get_message_thread: Cell<bool>,
+        #[property(get, set)]
+        pub(super) can_be_replied_in_another_chat: Cell<bool>,
+        #[property(get, set)]
+        pub(super) can_get_link: Cell<bool>,
         #[property(get, set, construct_only)]
         pub(super) sending_state: OnceCell<Option<model::BoxedMessageSendingState>>,
         #[property(get, set, construct_only)]
@@ -107,6 +113,7 @@ mod imp {
         #[property(get)]
         pub(super) album: glib::WeakRef<model::MediaAlbum>,
         pub(super) properties_fetched: Cell<bool>,
+        pub(super) message_topic: OnceCell<Option<tdlib::enums::MessageTopic>>,
     }
 
     #[glib::object_subclass]
@@ -136,7 +143,8 @@ glib::wrapper! {
 
 impl Message {
     pub(crate) fn new(chat: &model::Chat, td_message: tdlib::types::Message) -> Self {
-        let topic_id = match td_message.topic_id {
+        let message_topic = td_message.topic_id;
+        let topic_id = match &message_topic {
             Some(tdlib::enums::MessageTopic::Forum(data)) => data.forum_topic_id,
             _ => 0,
         };
@@ -182,6 +190,7 @@ impl Message {
             td_message.content,
         );
 
+        imp.message_topic.set(message_topic).unwrap();
         imp.content
             .replace(model::BoxedMessageContent(td_message.content));
         imp.reply_markup
@@ -193,6 +202,11 @@ impl Message {
 
     pub(crate) fn chat_(&self) -> model::Chat {
         self.chat().unwrap()
+    }
+
+    /// The topic of this message, if it belongs to one.
+    pub(crate) fn message_topic(&self) -> Option<tdlib::enums::MessageTopic> {
+        self.imp().message_topic.get().cloned().flatten()
     }
 
     /// The media album this message represents in the chat history, if any.
@@ -281,6 +295,11 @@ impl Message {
                         obj.set_can_be_deleted_for_all_users(
                             properties.can_be_deleted_for_all_users,
                         );
+                        obj.set_can_get_message_thread(properties.can_get_message_thread);
+                        obj.set_can_be_replied_in_another_chat(
+                            properties.can_be_replied_in_another_chat,
+                        );
+                        obj.set_can_get_link(properties.can_get_link);
                     }
                     Err(e) => log::warn!("Error getting message properties: {e:?}"),
                 }

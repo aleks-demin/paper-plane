@@ -224,6 +224,19 @@ mod imp {
                 }
             ));
 
+            self.split_view.connect_notify_local(
+                Some("show-content"),
+                clone!(
+                    #[weak]
+                    obj,
+                    move |split_view, _| {
+                        if !split_view.shows_content() {
+                            obj.imp().content.close_thread();
+                        }
+                    }
+                ),
+            );
+
             self.sidebar.connect_settings_page_requested(clone!(
                 #[weak]
                 obj,
