@@ -1,10 +1,14 @@
 use adw::prelude::*;
 use adw::subclass::prelude::*;
+use gettextrs::gettext;
+use glib::clone;
 use gtk::gio;
 use gtk::glib;
 use gtk::CompositeTemplate;
 
 use crate::config;
+use crate::ui;
+use crate::utils;
 
 mod imp {
     use super::*;
@@ -24,6 +28,7 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
+            klass.bind_template_callbacks();
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -40,6 +45,14 @@ mod imp {
 
     impl WidgetImpl for GeneralSettings {}
     impl BinImpl for GeneralSettings {}
+
+    #[gtk::template_callbacks]
+    impl GeneralSettings {
+        #[template_callback]
+        fn on_api_credentials_row_activated(&self) {
+            self.obj().open_api_credentials_dialog();
+        }
+    }
 }
 
 glib::wrapper! {
@@ -62,5 +75,24 @@ impl GeneralSettings {
                 "active",
             )
             .build();
+    }
+
+    fn open_api_credentials_dialog(&self) {
+        let window = self
+            .root()
+            .and_then(|root| root.downcast::<gtk::Window>().ok());
+        let dialog = ui::ApiCredentialsDialog::new();
+
+        dialog.connect_saved(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                let client_manager_view = utils::ancestor::<_, ui::ClientManagerView>(&obj);
+                client_manager_view.restart_active_auth_client();
+                utils::show_toast(&obj, gettext("API credentials updated"));
+            }
+        ));
+
+        dialog.present(window.as_ref());
     }
 }

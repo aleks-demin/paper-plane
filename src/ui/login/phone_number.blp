@@ -18,6 +18,13 @@ template $PaplLoginPhoneNumber {
         icon-name: "go-previous-symbolic";
         visible: bind exit_button.sensitive;
       }
+
+      [end]
+      Button {
+        icon-name: "emblem-system-symbolic";
+        tooltip-text: _("API Credentials");
+        clicked => $on_api_credentials_clicked() swapped;
+      }
     }
 
     Adw.StatusPage {

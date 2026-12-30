@@ -1,3 +1,4 @@
+mod api_credentials_dialog;
 mod client_manager_view;
 mod client_view;
 mod components;
@@ -7,6 +8,7 @@ mod window;
 
 use gtk::glib::prelude::*;
 
+pub(crate) use self::api_credentials_dialog::ApiCredentialsDialog;
 pub(crate) use self::client_manager_view::ClientManagerView;
 pub(crate) use self::client_view::ClientView;
 pub(crate) use self::components::AnimatedBin;
@@ -110,6 +112,7 @@ pub(crate) use self::window::Window;
 
 pub(crate) fn init() {
     AnimatedBin::static_type();
+    ApiCredentialsDialog::static_type();
     AnimationTile::static_type();
     Avatar::static_type();
     AvatarMapMarker::static_type();

@@ -7,6 +7,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+use crate::i18n::gettext_f;
 use crate::model;
 use crate::types::ChatId;
 use crate::types::ClientId;
@@ -29,6 +30,8 @@ mod imp {
         pub(super) active_client: glib::WeakRef<model::Client>,
         #[property(get)]
         pub(super) last_used_session: RefCell<Option<String>>,
+        pub(super) active_client_credentials_handler:
+            RefCell<Option<(model::Client, glib::SignalHandlerId)>>,
         #[template_child]
         pub(super) animated_bin: TemplateChild<ui::AnimatedBin>,
     }
@@ -96,11 +99,33 @@ mod imp {
             }
 
             if let Some(client) = old_active_client {
+                if let Some((old_client, handler)) =
+                    self.active_client_credentials_handler.borrow_mut().take()
+                {
+                    old_client.disconnect(handler);
+                }
+
                 client.set_active(false);
                 utils::spawn(async move {
                     client.set_online(false).await;
                 });
             }
+
+            let handler = client.connect_credentials_error(clone!(
+                #[weak]
+                obj,
+                move |_, message| {
+                    utils::show_toast(
+                        &obj,
+                        gettext_f(
+                            "Failed to access API credentials: {error}",
+                            &[("error", message)],
+                        ),
+                    );
+                }
+            ));
+            self.active_client_credentials_handler
+                .replace(Some((client.clone(), handler)));
 
             self.active_client.set(Some(client));
             obj.notify_active_client();
@@ -138,6 +163,37 @@ glib::wrapper! {
 impl ClientManagerView {
     pub(crate) fn add_new_client(&self, use_test_dc: bool) {
         self.set_active_client(self.client_manager().add_new_client(use_test_dc));
+    }
+
+    /// Restarts the active client if it is still in the authentication flow,
+    /// so that it picks up changed API credentials.
+    pub(crate) fn restart_active_auth_client(&self) {
+        let Some(active_client) = self.active_client() else {
+            return;
+        };
+
+        if active_client
+            .state()
+            .and_downcast::<model::ClientStateAuth>()
+            .is_none()
+        {
+            return;
+        }
+
+        let use_test_dc = active_client.database_info().0.use_test_dc;
+        let new_client = self.client_manager().add_new_client(use_test_dc);
+        self.set_active_client(&new_client);
+
+        utils::spawn(clone!(
+            #[weak]
+            active_client,
+            async move {
+                if let Err(e) = active_client.log_out().await {
+                    log::warn!("Failed to log out client while restarting login: {e:?}");
+                    active_client.remove();
+                }
+            }
+        ));
     }
 
     fn restore_last_session(&self) {

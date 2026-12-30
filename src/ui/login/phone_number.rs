@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 
+use adw::prelude::AdwDialogExt;
 use futures::future;
+use gettextrs::gettext;
 use glib::clone;
 use glib::subclass::InitializingObject;
 use glib::Properties;
@@ -144,6 +146,11 @@ mod imp {
                 .unwrap();
         }
 
+        #[template_callback]
+        fn on_api_credentials_clicked(&self) {
+            self.obj().open_api_credentials_dialog();
+        }
+
         fn setup_expressions(&self) {
             let obj = &*self.obj();
 
@@ -244,6 +251,26 @@ impl PhoneNumber {
 
         self.freeze(true, false);
     }
+
+    fn open_api_credentials_dialog(&self) {
+        let window = self
+            .root()
+            .and_then(|root| root.downcast::<gtk::Window>().ok());
+        let dialog = ui::ApiCredentialsDialog::new();
+
+        dialog.connect_saved(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                let client_manager_view = utils::ancestor::<_, ui::ClientManagerView>(&obj);
+                client_manager_view.restart_active_auth_client();
+                utils::show_toast(&obj, gettext("API credentials updated"));
+            }
+        ));
+
+        dialog.present(window.as_ref());
+    }
+
     pub(crate) fn focus_input(&self) {
         glib::idle_add_local_once(clone!(
             #[weak(rename_to = obj)]

@@ -15,7 +15,6 @@ mod strings;
 mod types;
 mod utils;
 
-use std::borrow::Cow;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -77,13 +76,13 @@ fn main() -> glib::ExitCode {
                 application_opts.test_dc = true;
             }
 
-            let client_id = dict.lookup("client-id").unwrap();
-            let client_secret = dict.lookup("client-secret").unwrap();
+            let client_id: Option<i32> = dict.lookup("client-id").unwrap();
+            let client_secret: Option<String> = dict.lookup("client-secret").unwrap();
 
             match (client_id, client_secret) {
                 (Some(client_id), Some(client_secret)) => {
-                    application_opts.client_id = client_id;
-                    application_opts.client_secret = Cow::Owned(client_secret);
+                    application_opts.client_id = Some(client_id);
+                    application_opts.client_secret = Some(client_secret);
                 }
                 (None, None) => (),
                 _ => {
@@ -127,16 +126,16 @@ fn main() -> glib::ExitCode {
 pub(crate) struct ApplicationOptions {
     pub(crate) data_dir: PathBuf,
     pub(crate) test_dc: bool,
-    pub(crate) client_id: i32,
-    pub(crate) client_secret: Cow<'static, str>,
+    pub(crate) client_id: Option<i32>,
+    pub(crate) client_secret: Option<String>,
 }
 impl Default for ApplicationOptions {
     fn default() -> Self {
         Self {
             data_dir: PathBuf::from(glib::user_data_dir().to_str().unwrap()).join("paper-plane"),
             test_dc: Default::default(),
-            client_id: config::TG_API_ID,
-            client_secret: Cow::Borrowed(config::TG_API_HASH),
+            client_id: None,
+            client_secret: None,
         }
     }
 }

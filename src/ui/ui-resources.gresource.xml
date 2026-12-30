@@ -2,6 +2,7 @@
 <gresources>
   <gresource prefix="/app/drey/paper-plane/ui/">
 
+    <file compressed="true" preprocess="xml-stripblanks">api_credentials_dialog.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">client_manager_view.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">client_view.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">window.ui</file>

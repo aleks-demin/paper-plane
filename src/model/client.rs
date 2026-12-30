@@ -3,8 +3,10 @@ use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
+use std::sync::OnceLock;
 
 use glib::clone;
+use glib::subclass::Signal;
 use glib::Properties;
 use gtk::gio;
 use gtk::glib;
@@ -15,7 +17,6 @@ use crate::config;
 use crate::model;
 use crate::types::ClientId;
 use crate::utils;
-use crate::APPLICATION_OPTS;
 
 /// A struct for storing information about a session's database.
 #[derive(Clone, Debug)]
@@ -54,6 +55,15 @@ mod imp {
     }
 
     impl ObjectImpl for Client {
+        fn signals() -> &'static [Signal] {
+            static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| {
+                vec![Signal::builder("credentials-error")
+                    .param_types([glib::GString::static_type()])
+                    .build()]
+            })
+        }
+
         fn properties() -> &'static [glib::ParamSpec] {
             Self::derived_properties()
         }
@@ -100,6 +110,19 @@ impl Client {
 
     pub(crate) fn client_manager_(&self) -> model::ClientManager {
         self.client_manager().unwrap()
+    }
+
+    pub(crate) fn connect_credentials_error<F: Fn(&Self, &str) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("credentials-error", true, move |values| {
+            let obj: &Self = values[0].get().unwrap();
+            let message = values[1].get::<glib::GString>().unwrap();
+            f(obj, message.as_str());
+
+            None
+        })
     }
 
     async fn init(&self) {
@@ -160,7 +183,7 @@ impl Client {
             .is_some()
     }
 
-    pub(crate) async fn send_tdlib_parameters(&self) -> Result<(), tdlib::types::Error> {
+    pub(crate) async fn send_tdlib_parameters(&self) -> anyhow::Result<()> {
         let system_language_code = {
             let locale = locale_config::Locale::current().to_string();
             if !locale.is_empty() {
@@ -178,7 +201,7 @@ impl Client {
             .expect("Data directory path is not a valid unicode string")
             .into();
 
-        let application_opts = APPLICATION_OPTS.get().unwrap();
+        let credentials = model::ApiCredentials::resolve().await;
 
         tdlib::functions::set_tdlib_parameters(
             database_info.use_test_dc,
@@ -189,8 +212,8 @@ impl Client {
             true,
             true,
             true,
-            application_opts.client_id,
-            application_opts.client_secret.to_string(),
+            credentials.id,
+            credentials.hash,
             system_language_code,
             "Desktop".into(),
             String::new(),
@@ -198,6 +221,9 @@ impl Client {
             self.id(),
         )
         .await
+        .map_err(|e| anyhow::anyhow!("Failed to set TDLib parameters: {}", e.message))?;
+
+        Ok(())
     }
 
     fn set_state(&self, state: glib::Object) {
@@ -288,7 +314,11 @@ impl Client {
                         self,
                         async move {
                             if let Err(e) = obj.send_tdlib_parameters().await {
-                                log::error!("Failed sensing tdlib parameters: {e:?}");
+                                log::error!("Failed sending tdlib parameters: {e:?}");
+                                obj.emit_by_name::<()>(
+                                    "credentials-error",
+                                    &[&glib::GString::from(e.to_string())],
+                                );
                             }
                         }
                     ));

@@ -1,6 +1,7 @@
 # UI resources
 blueprints = custom_target('blueprints',
   input: files(
+    'api_credentials_dialog.blp',
     'client_manager_view.blp',
     'client_view.blp',
     'window.blp',

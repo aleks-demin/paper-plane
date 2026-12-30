@@ -71,5 +71,10 @@
       <summary>Maximum File Size</summary>
       <description>The maximum size (in bytes) of a file that should be downloaded automatically. Files larger than this will be shown as a preview with a download button.</description>
     </key>
+    <key name="api-id" type="i">
+      <default>0</default>
+      <summary>Telegram API ID</summary>
+      <description>Custom Telegram API ID. A positive value indicates that the API hash should be loaded from the system keyring.</description>
+    </key>
   </schema>
 </schemalist>

@@ -1,3 +1,4 @@
+mod api_credentials;
 mod avatar;
 mod basic_group;
 mod chat;
@@ -54,6 +55,7 @@ use tdlib::types::FormattedText;
 use tdlib::types::ScopeNotificationSettings;
 use tdlib::types::UpdateNotificationGroup;
 
+pub(crate) use self::api_credentials::ApiCredentials;
 pub(crate) use self::avatar::Avatar;
 pub(crate) use self::basic_group::BasicGroup;
 pub(crate) use self::chat::Chat;

@@ -8,6 +8,26 @@ template $PaplGeneralSettings : Adw.Bin {
     hexpand: true;
 
     Adw.PreferencesGroup {
+      Adw.ActionRow api_credentials_row {
+        title: _("API Credentials");
+        subtitle: _("Telegram API ID and hash");
+        activatable: true;
+        activated => $on_api_credentials_row_activated() swapped;
+
+        [prefix]
+        Image {
+          icon-name: "dialog-password-symbolic";
+        }
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+          styles ["dim-label"]
+        }
+      }
+    }
+
+    Adw.PreferencesGroup {
       Adw.ActionRow {
         title: _("Run in Background");
         subtitle: _("Keep receiving notifications after closing the window");
