@@ -322,22 +322,14 @@
                 </child>
 
                 <child>
-                  <object class="GtkScrolledWindow">
-                    <property name="vexpand">True</property>
-                    <property name="hscrollbar-policy">never</property>
-
-                    <child>
-                      <object class="PaplSidebarChatList" id="archive_chat_list">
-                        <binding name="chat-list">
-                          <lookup name="archive-chat-list" type="ClientStateSession">
-                            <lookup name="session">PaplSidebar</lookup>
-                          </lookup>
-                        </binding>
-                        <property name="selected-chat" bind-source="PaplSidebar" bind-property="selected-chat" bind-flags="sync-create|bidirectional"/>
-                        <property name="compact" bind-source="PaplSidebar" bind-property="compact" bind-flags="sync-create"/>
-                      </object>
-                    </child>
-
+                  <object class="PaplSidebarChatList" id="archive_chat_list">
+                    <binding name="chat-list">
+                      <lookup name="archive-chat-list" type="ClientStateSession">
+                        <lookup name="session">PaplSidebar</lookup>
+                      </lookup>
+                    </binding>
+                    <property name="selected-chat" bind-source="PaplSidebar" bind-property="selected-chat" bind-flags="sync-create|bidirectional"/>
+                    <property name="compact" bind-source="PaplSidebar" bind-property="compact" bind-flags="sync-create"/>
                   </object>
                 </child>
 

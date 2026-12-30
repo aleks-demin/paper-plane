@@ -59,7 +59,7 @@ use crate::utils;
 
 #[derive(Debug)]
 struct ChatStackPage {
-    widget: gtk::ScrolledWindow,
+    widget: ui::SidebarChatList,
     chat_list: model::ChatList,
     handlers: Vec<glib::SignalHandlerId>,
 }
@@ -734,15 +734,12 @@ impl Sidebar {
                 }
             ));
 
-            let scrolled = gtk::ScrolledWindow::builder()
-                .vexpand(true)
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(&sidebar_chat_list)
-                .build();
-
-            let page = imp
-                .chat_stack
-                .add_titled_with_icon(&scrolled, Some(&name), &title, &icon);
+            let page = imp.chat_stack.add_titled_with_icon(
+                &sidebar_chat_list,
+                Some(&name),
+                &title,
+                &icon,
+            );
             update_view_stack_page(&chat_list, &page);
 
             let mut handlers = Vec::new();
@@ -775,7 +772,7 @@ impl Sidebar {
             pages.insert(
                 name,
                 ChatStackPage {
-                    widget: scrolled,
+                    widget: sidebar_chat_list,
                     chat_list,
                     handlers,
                 },

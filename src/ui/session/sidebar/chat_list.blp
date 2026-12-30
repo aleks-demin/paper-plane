@@ -1,0 +1,35 @@
+using Gtk 4.0;
+
+
+template $PaplSidebarChatList : Box {
+  orientation: vertical;
+  vexpand: true;
+
+  notify::chat-list => $on_notify_chat_list() swapped;
+
+  ScrolledWindow {
+    vexpand: true;
+    hscrollbar-policy: never;
+
+    child: ListView {
+      vexpand: true;
+      hexpand: true;
+      single-click-activate: true;
+      activate => $list_activate() swapped;
+      styles ["navigation-sidebar"]
+
+      model: $PaplSidebarSelection selection {
+        model: bind template.chat-list;
+        hide-selection: bind template.compact;
+      };
+
+      factory: BuilderListItemFactory {
+        template ListItem {
+          child: $PaplSidebarRow {
+            item: bind template.item;
+          };
+        }
+      };
+    };
+  }
+}

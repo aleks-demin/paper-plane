@@ -35,7 +35,7 @@ mod imp {
     impl ObjectSubclass for ChatList {
         const NAME: &'static str = "PaplSidebarChatList";
         type Type = super::ChatList;
-        type ParentType = gtk::Widget;
+        type ParentType = gtk::Box;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -76,6 +76,7 @@ mod imp {
     }
 
     impl WidgetImpl for ChatList {}
+    impl BoxImpl for ChatList {}
 
     #[gtk::template_callbacks]
     impl ChatList {
@@ -148,7 +149,7 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct ChatList(ObjectSubclass<imp::ChatList>)
-        @extends gtk::Widget,
+        @extends gtk::Box, gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
