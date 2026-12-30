@@ -41,6 +41,7 @@
     <file compressed="true" preprocess="xml-stripblanks">session/content/forum_topics/row_menu.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/forum_topics/topic_bar.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/media_viewer.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">session/content/media_viewer_page.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_menu.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/bubble.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/content/message_row/document/mod.ui</file>

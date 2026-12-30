@@ -72,6 +72,8 @@ mod imp {
         pub(super) file_name: RefCell<String>,
         /// The MIME type of the current video.
         pub(super) mime_type: RefCell<String>,
+        /// The high-resolution preview thumbnail of the current video.
+        pub(super) video_thumbnail: RefCell<Option<tdlib::types::Thumbnail>>,
         /// The duration of the current video in seconds.
         pub(super) video_duration_secs: Cell<i64>,
         /// The callback to invoke when the user opens the media.
@@ -299,6 +301,7 @@ impl MediaTile {
         imp.photo.borrow_mut().take();
         imp.file_name.borrow_mut().clear();
         imp.mime_type.borrow_mut().clear();
+        imp.video_thumbnail.borrow_mut().take();
         imp.video_duration_secs.set(0);
         imp.aspect_ratio.set(1.0);
         self.notify("aspect-ratio");
@@ -337,6 +340,7 @@ impl MediaTile {
         *imp.photo.borrow_mut() = Some(photo.clone());
         imp.file_name.borrow_mut().clear();
         imp.mime_type.borrow_mut().clear();
+        imp.video_thumbnail.borrow_mut().take();
         imp.video_duration_secs.set(0);
         imp.indicator.set_label("");
         imp.indicator.set_visible(false);
@@ -358,6 +362,7 @@ impl MediaTile {
         imp.photo.borrow_mut().take();
         imp.file_name.replace(video.file_name.clone());
         imp.mime_type.replace(video.mime_type.clone());
+        imp.video_thumbnail.replace(video.thumbnail.clone());
         imp.video_duration_secs.set(video.duration as i64);
 
         let aspect_ratio = video.width as f64 / video.height.max(1) as f64;
@@ -662,6 +667,8 @@ impl MediaTile {
                 Some(ViewerItem::Photo {
                     file: photo_size.photo,
                     placeholder: imp.thumbnail.preview_texture(),
+                    aspect_ratio: (photo_size.width > 0 && photo_size.height > 0)
+                        .then(|| photo_size.width as f64 / photo_size.height as f64),
                 })
             }
             MediaKind::Video => Some(ViewerItem::Video {
@@ -670,6 +677,8 @@ impl MediaTile {
                 is_animation: false,
                 file_name: imp.file_name.borrow().clone(),
                 mime_type: imp.mime_type.borrow().clone(),
+                aspect_ratio: Some(imp.aspect_ratio.get()),
+                thumbnail: imp.video_thumbnail.borrow().clone(),
             }),
         }
     }

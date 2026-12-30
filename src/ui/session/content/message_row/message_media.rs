@@ -212,10 +212,7 @@ impl MessageMedia {
                 continue;
             };
 
-            entries.push(ViewerEntry {
-                item,
-                message_id: message.id(),
-            });
+            entries.push(ViewerEntry::from_message(message, item));
         }
 
         for (message, tile) in items.iter().zip(tiles) {

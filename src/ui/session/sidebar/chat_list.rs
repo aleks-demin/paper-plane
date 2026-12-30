@@ -142,8 +142,6 @@ mod imp {
             if let Some(chat) = obj.selected_chat() {
                 obj.emit_by_name::<()>("chat-activated", &[&chat]);
             }
-            obj.activate_action("navigation.push", Some(&"content".to_variant()))
-                .unwrap();
         }
     }
 }

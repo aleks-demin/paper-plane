@@ -1,0 +1,55 @@
+using Gtk 4.0;
+
+template $PaplMediaViewerPage: Gtk.Widget {
+  layout-manager: Gtk.BinLayout {};
+
+  hexpand: true;
+  vexpand: true;
+
+  Gtk.Overlay overlay {
+    hexpand: true;
+    vexpand: true;
+
+    Gtk.Stack media_stack {
+      hhomogeneous: false;
+      vhomogeneous: false;
+
+      StackPage {
+        name: "photo";
+        child: $PaplZoomablePicture zoomable {
+          can-target: true;
+          visible: false;
+        };
+      }
+
+      StackPage {
+        name: "video";
+        child: Gtk.GraphicsOffload offload {
+          can-target: false;
+          black-background: true;
+          enabled: disabled;
+          visible: false;
+
+          child: Gtk.Picture video_picture {
+            hexpand: true;
+            vexpand: true;
+            content-fit: contain;
+            can-target: false;
+          };
+        };
+      }
+    }
+
+    [overlay]
+    $PaplBlurredPicture placeholder {
+      hexpand: true;
+      vexpand: true;
+      content-fit: contain;
+      blurred: true;
+      blur-overscan: false;
+      can-target: false;
+      focusable: false;
+      visible: false;
+    }
+  }
+}

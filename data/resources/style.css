@@ -813,8 +813,66 @@ splitbutton.small-pill:dir(ltr) > menubutton > button {
 }
 
 /* Media viewer */
+.media-viewer {
+  color: #ffffff;
+}
+
 .media-viewer .osd {
   background-color: alpha(black, 0.6);
+  color: #ffffff;
+}
+
+.media-viewer-header {
+  background-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.65), transparent);
+  background-color: transparent;
+  color: #ffffff;
+}
+
+.media-viewer-header headerbar {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: #ffffff;
+}
+
+.media-viewer-header headerbar windowtitle,
+.media-viewer-header headerbar image {
+  color: #ffffff;
+}
+
+.media-viewer-caption {
+  background-image: linear-gradient(to top, rgba(0, 0, 0, 0.72), transparent);
+  padding: 16px 24px 20px;
+  color: #ffffff;
+}
+
+.media-viewer-caption-label {
+  color: #ffffff;
+}
+
+.media-viewer-pill {
+  background-color: rgba(24, 24, 24, 0.82);
+  border-radius: 999px;
+  padding: 6px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.media-viewer-pill button {
+  color: #ffffff;
+}
+
+.media-viewer-pill button:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.media-viewer-pill scale trough {
+  min-height: 4px;
+}
+
+.media-viewer-pill label {
+  color: #ffffff;
 }
 
 /* Sponsored messages */

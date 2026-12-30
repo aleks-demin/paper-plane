@@ -106,6 +106,8 @@ mod imp {
         pub(super) session_generation: Cell<u64>,
         pub(super) generation: Cell<u64>,
         pub(super) geometry: RefCell<GeometryCache>,
+        /// The maximum number of visible lines, or 0 for no limit.
+        pub(super) max_lines: Cell<i32>,
     }
 
     #[glib::object_subclass]
@@ -113,10 +115,6 @@ mod imp {
         const NAME: &'static str = "PaplRichTextLabel";
         type Type = super::RichTextLabel;
         type ParentType = gtk::Widget;
-
-        fn class_init(klass: &mut Self::Class) {
-            klass.set_layout_manager_type::<gtk::BinLayout>();
-        }
     }
 
     impl ObjectImpl for RichTextLabel {
@@ -169,8 +167,55 @@ mod imp {
     }
 
     impl WidgetImpl for RichTextLabel {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let label = self.label.get().unwrap();
+            let max_lines = self.max_lines.get();
+
+            let (mut minimum, mut natural, min_baseline, nat_baseline) =
+                label.measure(orientation, for_size);
+
+            if orientation == gtk::Orientation::Vertical && max_lines > 0 {
+                let layout = label.layout();
+                if layout.height() <= 0 {
+                    let lines = layout.lines_readonly();
+                    if lines.len() > max_lines as usize {
+                        let full_height = layout.pixel_extents().1.height();
+                        let clamped_units: i32 = lines
+                            .iter()
+                            .take(max_lines as usize)
+                            .map(|line| line.extents().1.height())
+                            .sum();
+                        layout.set_height(clamped_units.max(1));
+                        let clamped_height = layout.pixel_extents().1.height();
+                        let delta = (full_height - clamped_height).max(0);
+                        minimum = (minimum - delta).max(0);
+                        natural = (natural - delta).max(0);
+                        // Keep GtkLabel and its ancestors in sync with the
+                        // clamped height so allocations match the new size.
+                        label.queue_resize();
+                        self.obj().queue_resize();
+                        self.obj().invalidate_geometry();
+                    }
+                }
+            }
+
+            (minimum, natural, min_baseline, nat_baseline)
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            let label = self.label.get().unwrap();
+            label.allocate(width, height, baseline, None);
+        }
+
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
+            if obj.width() <= 0 || obj.height() <= 0 {
+                return;
+            }
             obj.draw_block_backgrounds(snapshot);
             obj.snapshot_spoilers(snapshot, |snapshot| {
                 self.parent_snapshot(snapshot);
@@ -204,6 +249,26 @@ impl RichTextLabel {
 
     pub(crate) fn set_interactive(&self, interactive: bool) {
         self.imp().interactive.set(interactive);
+    }
+
+    /// Sets the maximum number of visible lines, or 0 for no limit.
+    pub(crate) fn set_max_lines(&self, max_lines: i32) {
+        let imp = self.imp();
+        if imp.max_lines.get() == max_lines {
+            return;
+        }
+
+        let label = self.inner();
+        let layout = label.layout();
+        if layout.height() > 0 {
+            layout.set_height(-1);
+        }
+
+        imp.max_lines.set(max_lines);
+        label.queue_resize();
+        self.invalidate_geometry();
+        self.queue_resize();
+        self.queue_draw();
     }
 
     pub(crate) fn add_label_class(&self, class: &str) {
@@ -360,6 +425,9 @@ impl RichTextLabel {
                 label.set_use_markup(use_markup);
             }
             label.set_label(&text);
+        }
+        if imp.max_lines.get() > 0 {
+            self.queue_resize();
         }
 
         imp.generation.set(imp.generation.get().wrapping_add(1));

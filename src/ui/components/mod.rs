@@ -21,6 +21,7 @@ mod storage_category_dot;
 mod storage_donut;
 mod waveform;
 mod webm_animation;
+mod zoomable_picture;
 
 pub(crate) use self::animated_bin::AnimatedBin;
 pub(crate) use self::avatar::Avatar;
@@ -46,3 +47,4 @@ pub(crate) use self::storage_category_dot::StorageCategoryDot;
 pub(crate) use self::storage_donut::StorageDonut;
 pub(crate) use self::waveform::Waveform;
 pub(crate) use self::webm_animation::WebmAnimation;
+pub(crate) use self::zoomable_picture::ZoomablePicture;

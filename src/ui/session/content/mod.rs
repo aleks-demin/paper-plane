@@ -267,6 +267,13 @@ impl Content {
         self.imp().chat.upgrade()
     }
 
+    pub(crate) fn jump_to_message_in_chat(&self, chat_id: i64, message_id: i64) {
+        self.hide_settings_page();
+        self.imp()
+            .chat_history
+            .jump_to_message_in_chat(chat_id, message_id);
+    }
+
     pub(crate) fn set_chat_open(&self, open: bool) {
         self.imp().chat_history.set_chat_open(open);
     }

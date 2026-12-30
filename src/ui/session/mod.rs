@@ -214,9 +214,13 @@ mod imp {
             self.sidebar.connect_chat_activated(clone!(
                 #[weak]
                 obj,
-                move |_, _| {
-                    obj.imp().split_view.set_show_content(true);
+                move |_, chat| {
                     obj.imp().content.hide_user_page();
+                    // Forum chats with topics are shown as a topic list in the
+                    // sidebar, so don't replace it with the content view.
+                    if !(chat.is_forum() && chat.shows_topics()) {
+                        obj.imp().split_view.set_show_content(true);
+                    }
                 }
             ));
 
@@ -471,6 +475,12 @@ impl Session {
 
     pub(crate) fn set_chat_open(&self, open: bool) {
         self.imp().content.set_chat_open(open);
+    }
+
+    pub(crate) fn jump_to_message_in_chat(&self, chat_id: i64, message_id: i64) {
+        self.imp()
+            .content
+            .jump_to_message_in_chat(chat_id, message_id);
     }
 
     pub(crate) fn begin_chats_search(&self) {

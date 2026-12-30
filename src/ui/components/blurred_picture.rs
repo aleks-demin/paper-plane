@@ -29,6 +29,8 @@ mod imp {
         pub(super) backdrop: RefCell<Option<gdk::Paintable>>,
         pub(super) content_fit: Cell<gtk::ContentFit>,
         pub(super) blurred: Cell<bool>,
+        pub(super) blur_overscan: Cell<bool>,
+        pub(super) target_aspect_ratio: Cell<f64>,
     }
 
     impl Default for BlurredPicture {
@@ -38,6 +40,8 @@ mod imp {
                 backdrop: RefCell::default(),
                 content_fit: Cell::new(gtk::ContentFit::Cover),
                 blurred: Cell::new(false),
+                blur_overscan: Cell::new(true),
+                target_aspect_ratio: Cell::new(0.0),
             }
         }
     }
@@ -67,6 +71,15 @@ mod imp {
                     glib::ParamSpecBoolean::builder("blurred")
                         .explicit_notify()
                         .build(),
+                    glib::ParamSpecEnum::builder_with_default(
+                        "content-fit",
+                        gtk::ContentFit::Cover,
+                    )
+                    .explicit_notify()
+                    .build(),
+                    glib::ParamSpecBoolean::builder("blur-overscan")
+                        .explicit_notify()
+                        .build(),
                 ]
             })
         }
@@ -82,6 +95,8 @@ mod imp {
                     obj.set_backdrop(value.get::<Option<&gdk::Paintable>>().unwrap());
                 }
                 "blurred" => obj.set_blurred(value.get().unwrap()),
+                "content-fit" => obj.set_content_fit(value.get().unwrap()),
+                "blur-overscan" => obj.set_blur_overscan(value.get().unwrap()),
                 _ => unimplemented!(),
             }
         }
@@ -93,6 +108,8 @@ mod imp {
                 "paintable" => obj.paintable().to_value(),
                 "backdrop" => obj.backdrop().to_value(),
                 "blurred" => obj.blurred().to_value(),
+                "content-fit" => obj.content_fit().to_value(),
+                "blur-overscan" => obj.blur_overscan().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -140,18 +157,23 @@ mod imp {
                     &bounds,
                     gtk::ContentFit::Cover,
                     Some(BACKDROP_BLUR_RADIUS),
+                    true,
+                    None,
                 );
             }
 
             let paintable = imp.paintable.borrow().clone();
             if let Some(paintable) = paintable.as_ref() {
                 let blur_radius = imp.blurred.get().then_some(BLUR_RADIUS);
+                let target_aspect_ratio = imp.target_aspect_ratio.get();
                 draw_paintable(
                     snapshot,
                     paintable,
                     &bounds,
                     imp.content_fit.get(),
                     blur_radius,
+                    imp.blur_overscan.get(),
+                    (target_aspect_ratio > 0.0).then_some(target_aspect_ratio),
                 );
             }
         }
@@ -205,6 +227,10 @@ impl BlurredPicture {
         self.notify("backdrop");
     }
 
+    pub(crate) fn content_fit(&self) -> gtk::ContentFit {
+        self.imp().content_fit.get()
+    }
+
     pub(crate) fn set_content_fit(&self, content_fit: gtk::ContentFit) {
         let imp = self.imp();
 
@@ -214,6 +240,7 @@ impl BlurredPicture {
 
         imp.content_fit.set(content_fit);
         self.queue_draw();
+        self.notify("content-fit");
     }
 
     pub(crate) fn blurred(&self) -> bool {
@@ -230,6 +257,37 @@ impl BlurredPicture {
         imp.blurred.set(blurred);
         self.queue_draw();
         self.notify("blurred");
+    }
+
+    /// Sets the aspect ratio the picture should be drawn with, or `0.0` to
+    /// use the intrinsic ratio of the paintable.
+    pub(crate) fn set_target_aspect_ratio(&self, aspect_ratio: f64) {
+        let imp = self.imp();
+
+        if imp.target_aspect_ratio.get() == aspect_ratio {
+            return;
+        }
+
+        imp.target_aspect_ratio.set(aspect_ratio);
+        self.queue_draw();
+    }
+
+    pub(crate) fn blur_overscan(&self) -> bool {
+        self.imp().blur_overscan.get()
+    }
+
+    /// Sets whether the blurred image is enlarged beyond its content bounds
+    /// to avoid transparent edges at the cost of changing its visible size.
+    pub(crate) fn set_blur_overscan(&self, blur_overscan: bool) {
+        let imp = self.imp();
+
+        if imp.blur_overscan.get() == blur_overscan {
+            return;
+        }
+
+        imp.blur_overscan.set(blur_overscan);
+        self.queue_draw();
+        self.notify("blur-overscan");
     }
 
     /// Loads the picture from the given file, showing it sharp.
@@ -254,6 +312,8 @@ fn draw_paintable(
     bounds: &graphene::Rect,
     content_fit: gtk::ContentFit,
     blur_radius: Option<f64>,
+    blur_overscan: bool,
+    target_aspect_ratio: Option<f64>,
 ) {
     let width = bounds.width();
     let height = bounds.height();
@@ -261,7 +321,9 @@ fn draw_paintable(
         return;
     }
 
-    let intrinsic_ratio = paintable.intrinsic_aspect_ratio() as f32;
+    let intrinsic_ratio = target_aspect_ratio
+        .map(|ratio| ratio as f32)
+        .unwrap_or_else(|| paintable.intrinsic_aspect_ratio() as f32);
     let ratio = if intrinsic_ratio.is_finite() && intrinsic_ratio > 0.0 {
         intrinsic_ratio
     } else {
@@ -286,7 +348,7 @@ fn draw_paintable(
         }
     };
 
-    if blur_radius.is_some() {
+    if blur_radius.is_some() && blur_overscan {
         draw_width *= BLUR_OVERSCAN;
         draw_height *= BLUR_OVERSCAN;
     }

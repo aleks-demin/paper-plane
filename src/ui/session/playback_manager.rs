@@ -212,6 +212,48 @@ impl PlaybackManager {
         media.set_playing(!media.is_playing());
     }
 
+    /// Whether the current stream is playing.
+    pub(crate) fn is_playing(&self) -> bool {
+        self.0.media_file.is_playing()
+    }
+
+    /// Whether the current stream is prepared and can be inspected.
+    pub(crate) fn is_prepared(&self) -> bool {
+        self.0.media_file.is_prepared()
+    }
+
+    /// The current playback position in microseconds.
+    pub(crate) fn timestamp(&self) -> i64 {
+        self.0.media_file.timestamp()
+    }
+
+    /// The duration of the current stream in microseconds, or 0 if unknown.
+    pub(crate) fn duration(&self) -> i64 {
+        self.0.media_file.duration()
+    }
+
+    /// Whether the current stream is seekable.
+    pub(crate) fn is_seekable(&self) -> bool {
+        self.0.media_file.is_seekable()
+    }
+
+    /// Seeks the current stream to the given position in microseconds.
+    pub(crate) fn seek(&self, timestamp: i64) {
+        self.0.media_file.seek(timestamp);
+    }
+
+    /// Whether the current stream is muted.
+    pub(crate) fn is_muted(&self) -> bool {
+        self.0.media_file.is_muted()
+    }
+
+    /// Mutes the current stream if it is unmuted, and vice versa.
+    pub(crate) fn toggle_muted(&self) -> bool {
+        let muted = !self.0.media_file.is_muted();
+        self.0.media_file.set_muted(muted);
+        muted
+    }
+
     /// Stops the current playback and closes the stream, freeing the
     /// resources of the underlying pipeline, and resets the UI of the
     /// widget that owned it.

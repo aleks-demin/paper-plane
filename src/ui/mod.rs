@@ -33,6 +33,7 @@ pub(crate) use self::components::StorageCategoryDot;
 pub(crate) use self::components::StorageDonut;
 pub(crate) use self::components::Waveform;
 pub(crate) use self::components::WebmAnimation;
+pub(crate) use self::components::ZoomablePicture;
 pub(crate) use self::login::Code as LoginCode;
 pub(crate) use self::login::Login;
 pub(crate) use self::login::OtherDevice as LoginOtherDevice;
@@ -201,4 +202,5 @@ pub(crate) fn init() {
     UserPage::static_type();
     Waveform::static_type();
     Window::static_type();
+    ZoomablePicture::static_type();
 }

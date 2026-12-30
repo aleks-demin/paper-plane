@@ -110,6 +110,8 @@ mod imp {
         pub(super) folder_bar: TemplateChild<ui::SidebarChatFolderBar>,
         #[template_child]
         pub(super) chat_stack: TemplateChild<adw::ViewStack>,
+        #[template_child]
+        pub(super) archive_chat_list: TemplateChild<ChatList>,
     }
 
     #[glib::object_subclass]
@@ -336,6 +338,14 @@ mod imp {
                 move |_, _| {
                     obj.activate_action("navigation.push", Some(&"content".to_variant()))
                         .unwrap();
+                }
+            ));
+
+            self.archive_chat_list.connect_chat_activated(clone!(
+                #[weak]
+                obj,
+                move |_, chat| {
+                    obj.handle_chat_activated(&chat);
                 }
             ));
 
@@ -618,6 +628,13 @@ impl Sidebar {
         false
     }
 
+    fn handle_chat_activated(&self, chat: &model::Chat) {
+        self.emit_by_name::<()>("chat-activated", &[chat]);
+        if chat.is_forum() && chat.shows_topics() {
+            self.update_forum_topics_page();
+        }
+    }
+
     fn update_forum_topics_page(&self) {
         let imp = self.imp();
         let chat = self.selected_chat();
@@ -713,10 +730,7 @@ impl Sidebar {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, chat| {
-                    obj.emit_by_name::<()>("chat-activated", &[&chat]);
-                    if chat.is_forum() && chat.shows_topics() {
-                        obj.update_forum_topics_page();
-                    }
+                    obj.handle_chat_activated(&chat);
                 }
             ));
 

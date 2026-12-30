@@ -327,7 +327,7 @@
                     <property name="hscrollbar-policy">never</property>
 
                     <child>
-                      <object class="PaplSidebarChatList">
+                      <object class="PaplSidebarChatList" id="archive_chat_list">
                         <binding name="chat-list">
                           <lookup name="archive-chat-list" type="ClientStateSession">
                             <lookup name="session">PaplSidebar</lookup>

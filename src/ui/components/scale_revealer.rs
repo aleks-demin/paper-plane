@@ -109,6 +109,9 @@ mod imp {
     impl WidgetImpl for ScaleRevealer {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
+            if obj.width() <= 0 || obj.height() <= 0 {
+                return;
+            }
             let Some(child) = obj.child() else {
                 return;
             };

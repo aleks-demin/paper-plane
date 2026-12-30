@@ -5,8 +5,30 @@ using Adw 1;
 menu media_menu {
   section {
     item {
+      label: _("Show in Chat");
+      action: "media-viewer.show-in-chat";
+    }
+    item {
+      label: _("Copy Image");
+      action: "media-viewer.copy-image";
+    }
+    item {
+      label: _("Open Externally");
+      action: "media-viewer.open-externally";
+    }
+    item {
+      label: _("Shared Media");
+      action: "media-viewer.shared-media";
+    }
+  }
+  section {
+    item {
       label: _("Save As…");
       action: "media-viewer.save-as";
+    }
+    item {
+      label: _("Delete");
+      action: "media-viewer.delete";
     }
   }
 }
@@ -14,73 +36,254 @@ menu media_menu {
 template $PaplMediaViewer: Gtk.Widget {
   focusable: true;
   css-classes: ["media-viewer"];
+  layout-manager: BinLayout {};
 
-  Adw.ToolbarView toolbar_view {
-    [top]
-    Adw.HeaderBar header_bar {
-      css-classes: ["flat", "osd"];
-      show-title: false;
-      show-start-title-buttons: false;
-      show-end-title-buttons: false;
+  $PaplScaleRevealer revealer {
+    child: Gtk.Overlay root_overlay {
+      Adw.BreakpointBin breakpoint_bin {
+        width-request: 360;
+        height-request: 200;
 
-      [start]
-      Gtk.Button back_button {
-        icon-name: "go-previous-symbolic";
-        action-name: "media-viewer.close";
-        tooltip-text: _("Back");
-        css-classes: ["osd", "circular"];
+        child: Gtk.Overlay content_overlay {
+          Adw.Carousel carousel {
+            hexpand: true;
+            vexpand: true;
+          }
+
+          [overlay]
+          Gtk.Revealer previous_revealer {
+            transition-type: crossfade;
+            transition-duration: 200;
+            halign: start;
+            valign: center;
+            reveal-child: false;
+
+            child: Gtk.Button previous_button {
+              icon-name: "go-previous-symbolic";
+              tooltip-text: _("Previous");
+              margin-start: 12;
+              css-classes: ["osd", "circular"];
+            };
+          }
+
+          [overlay]
+          Gtk.Revealer next_revealer {
+            transition-type: crossfade;
+            transition-duration: 200;
+            halign: end;
+            valign: center;
+            reveal-child: false;
+
+            child: Gtk.Button next_button {
+              icon-name: "go-next-symbolic";
+              tooltip-text: _("Next");
+              margin-end: 12;
+              css-classes: ["osd", "circular"];
+            };
+          }
+        };
+
+        Adw.Breakpoint {
+          condition ("max-width: 600sp")
+          setters {
+            previous_revealer.visible: false;
+            next_revealer.visible: false;
+            video_pill.halign: fill;
+            video_pill.hexpand: true;
+            video_pill.margin-start: 12;
+            video_pill.margin-end: 12;
+          }
+        }
       }
-    }
 
-    [bottom]
-    Gtk.Box bottom_bar {
-      halign: end;
-      margin-top: 6;
-      margin-end: 12;
-      margin-bottom: 12;
-      spacing: 6;
+      [overlay]
+      Gtk.Revealer top_revealer {
+        transition-type: crossfade;
+        transition-duration: 200;
+        valign: start;
+        hexpand: true;
+        reveal-child: false;
 
-      Gtk.Button download_button {
-        icon-name: "folder-download-symbolic";
-        tooltip-text: _("Save to Downloads");
-        css-classes: ["osd", "circular"];
-      }
-
-      Gtk.MenuButton menu_button {
-        icon-name: "open-menu-symbolic";
-        tooltip-text: _("More");
-        css-classes: ["osd", "circular"];
-        menu-model: media_menu;
-      }
-    }
-
-    content: $PaplScaleRevealer revealer {
-      child: Gtk.Overlay {
-        Adw.Carousel carousel {
+        child: Gtk.Box top_bar_container {
+          css-classes: ["media-viewer-header"];
           hexpand: true;
-          vexpand: true;
-        }
 
-        [overlay]
-        Gtk.Button previous_button {
-          icon-name: "go-previous-symbolic";
-          halign: start;
-          valign: center;
-          margin-start: 12;
-          css-classes: ["osd", "circular"];
-          visible: false;
-        }
+          Adw.HeaderBar header_bar {
+            css-classes: ["flat"];
+            show-title: false;
+            show-start-title-buttons: false;
+            show-end-title-buttons: false;
 
-        [overlay]
-        Gtk.Button next_button {
-          icon-name: "go-next-symbolic";
-          halign: end;
-          valign: center;
-          margin-end: 12;
-          css-classes: ["osd", "circular"];
-          visible: false;
-        }
-      };
+            [start]
+            Gtk.Button back_button {
+              icon-name: "go-previous-symbolic";
+              action-name: "media-viewer.close";
+              tooltip-text: _("Back");
+              css-classes: ["flat", "circular"];
+            }
+
+            [start]
+            $PaplAvatar sender_avatar {
+              size: 28;
+              valign: center;
+            }
+
+            [start]
+            Adw.WindowTitle window_title {
+              title: _("Media");
+            }
+
+            [end]
+            Gtk.Button save_button {
+              tooltip-text: _("Save to Downloads");
+              action-name: "media-viewer.save";
+              css-classes: ["flat", "circular"];
+
+              child: Gtk.Overlay {
+                Gtk.Image save_image {
+                  icon-name: "document-save-symbolic";
+                  halign: center;
+                  valign: center;
+                }
+
+                [overlay]
+                $PaplCircularProgressBar save_progress {
+                  visible: false;
+                  halign: center;
+                  valign: center;
+                  width-request: 24;
+                  height-request: 24;
+                }
+              };
+            }
+
+            [end]
+            Gtk.MenuButton menu_button {
+              icon-name: "view-more-symbolic";
+              tooltip-text: _("More");
+              css-classes: ["flat", "circular"];
+              menu-model: media_menu;
+            }
+          }
+        };
+      }
+
+      [overlay]
+      Gtk.Revealer bottom_revealer {
+        transition-type: crossfade;
+        transition-duration: 200;
+        valign: end;
+        hexpand: true;
+        reveal-child: false;
+
+        child: Gtk.Box bottom_controls {
+          orientation: vertical;
+          halign: fill;
+          hexpand: true;
+          css-classes: ["media-viewer-caption"];
+
+          Adw.Clamp caption_clamp {
+            maximum-size: 600;
+            margin-bottom: 12;
+            visible: false;
+
+            child: Gtk.Box caption_box {
+              halign: fill;
+              orientation: vertical;
+            };
+          }
+
+          Gtk.Box pill_container {
+            orientation: vertical;
+            halign: fill;
+            hexpand: true;
+
+            Gtk.Box image_pill {
+              css-classes: ["media-viewer-pill"];
+              halign: center;
+              spacing: 4;
+              visible: false;
+
+              Gtk.Button zoom_out_button {
+                icon-name: "zoom-out-symbolic";
+                tooltip-text: _("Zoom Out");
+                action-name: "media-viewer.zoom-out";
+                css-classes: ["flat", "circular"];
+              }
+
+              Gtk.Button zoom_reset_button {
+                label: "100%";
+                tooltip-text: _("Reset Zoom");
+                action-name: "media-viewer.zoom-reset";
+                css-classes: ["flat"];
+                width-request: 64;
+              }
+
+              Gtk.Button zoom_in_button {
+                icon-name: "zoom-in-symbolic";
+                tooltip-text: _("Zoom In");
+                action-name: "media-viewer.zoom-in";
+                css-classes: ["flat", "circular"];
+              }
+
+              Gtk.Button rotate_button {
+                icon-name: "object-rotate-right-symbolic";
+                tooltip-text: _("Rotate");
+                action-name: "media-viewer.rotate";
+                css-classes: ["flat", "circular"];
+              }
+            }
+
+            Gtk.Box video_pill {
+              css-classes: ["media-viewer-pill"];
+              halign: center;
+              spacing: 6;
+              visible: false;
+
+              Gtk.Button play_button {
+                icon-name: "media-playback-start-symbolic";
+                tooltip-text: _("Play");
+                action-name: "media-viewer.play-pause";
+                css-classes: ["flat", "circular"];
+              }
+
+              Gtk.Label elapsed_label {
+                label: "0:00";
+                css-classes: ["numeric"];
+                width-chars: 4;
+              }
+
+              Gtk.Scale seek_scale {
+                orientation: horizontal;
+                draw-value: false;
+                width-request: 220;
+                hexpand: true;
+                valign: center;
+              }
+
+              Gtk.Label remaining_label {
+                label: "-0:00";
+                css-classes: ["numeric"];
+                width-chars: 5;
+              }
+
+              Gtk.Button mute_button {
+                icon-name: "audio-volume-high-symbolic";
+                tooltip-text: _("Mute");
+                action-name: "media-viewer.mute";
+                css-classes: ["flat", "circular"];
+              }
+
+              Gtk.Button fullscreen_button {
+                icon-name: "view-fullscreen-symbolic";
+                tooltip-text: _("Fullscreen");
+                action-name: "media-viewer.fullscreen";
+                css-classes: ["flat", "circular"];
+              }
+            }
+          }
+        };
+      }
     };
   }
 }

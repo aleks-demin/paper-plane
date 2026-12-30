@@ -187,7 +187,7 @@ impl ui::MessageBodyExt for MessageSponsored {
                     MediaViewer::present(
                         &tile,
                         &tile_chat,
-                        vec![ViewerEntry { item, message_id }],
+                        vec![ViewerEntry::new(item, message_id)],
                         0,
                     );
                 });
@@ -214,7 +214,7 @@ impl ui::MessageBodyExt for MessageSponsored {
                     MediaViewer::present(
                         &tile,
                         &tile_chat,
-                        vec![ViewerEntry { item, message_id }],
+                        vec![ViewerEntry::new(item, message_id)],
                         0,
                     );
                 });
