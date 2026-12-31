@@ -21,22 +21,6 @@
   background: @accent_color;
 }
 
-sidebartabbar {
-  padding: 6px;
-  border-top: 1px solid alpha(currentColor, 0.15);
-}
-
-sidebartabbar > button {
-  min-height: 42px;
-  padding: 4px 6px;
-  border-radius: 12px;
-}
-
-sidebartabbar > button:checked {
-  background-color: alpha(@accent_bg_color, 0.15);
-  color: @accent_color;
-}
-
 headerbar .two-line-window-title {
   padding: 0 9px;
   margin: -1px 0;

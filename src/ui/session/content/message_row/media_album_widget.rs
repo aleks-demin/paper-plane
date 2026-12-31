@@ -132,13 +132,7 @@ mod imp {
                 // `Orientation` is non-exhaustive, but only has two variants.
                 _ => {
                     if _for_size > 0 {
-                        // Single media may be allocated wider than its
-                        // canonical layout, with the extra space filled by a
-                        // blurred backdrop, so the height never grows beyond
-                        // the natural height.
-                        let width = (_for_size as f64).min(layout.width.max(0.0));
-                        let height =
-                            scaled_height(layout, width).max(MIN_HEIGHT as f64).round() as i32;
+                        let height = measured_height(layout, _for_size as f64) as i32;
                         (height, height, -1, -1)
                     } else {
                         let min_height = scaled_height(layout, MIN_WIDTH as f64)
@@ -160,23 +154,7 @@ mod imp {
                     return;
                 }
 
-                let scale = if width > 0 && layout.width > 0.0 {
-                    width as f64 / layout.width
-                } else {
-                    1.0
-                };
-                let can_stretch = self.active_count.get() > 1 || self.reserve_full_width.get();
-                if scale > 1.0 + f64::EPSILON && can_stretch {
-                    // When wider than the canonical layout, keep the height
-                    // and stretch the grid horizontally. Single media with a
-                    // caption fills the extra space with its blurred backdrop,
-                    // while album tiles crop their content.
-                    stretch_rects_horizontally(&layout.rects, scale)
-                } else if (scale - 1.0).abs() > f64::EPSILON {
-                    scale_rects(&layout.rects, scale)
-                } else {
-                    layout.rects.clone()
-                }
+                allocated_rects(layout, width as f64)
             };
 
             let (content_width, total_height) = bounds(&rects);
@@ -473,6 +451,40 @@ fn scaled_height(layout: &AlbumLayout, width: f64) -> f64 {
     layout.height * scale
 }
 
+/// The height the album reserves when measured for the given width.
+///
+/// The height is capped at the canonical layout height. When the album is
+/// allocated wider, its tiles stretch horizontally instead of growing taller:
+/// single media show a blurred backdrop in the extra space, while album tiles
+/// crop their content.
+///
+/// This must follow the same width policy as [`allocated_rects`], otherwise
+/// the allocated content can grow taller than the space reserved for it.
+fn measured_height(layout: &AlbumLayout, width: f64) -> i32 {
+    let width = width.min(layout.width.max(0.0));
+    scaled_height(layout, width).max(MIN_HEIGHT as f64).round() as i32
+}
+
+/// The tile rects for an allocation of the given width.
+fn allocated_rects(layout: &AlbumLayout, width: f64) -> Vec<Rect> {
+    let scale = if width > 0.0 && layout.width > 0.0 {
+        width / layout.width
+    } else {
+        1.0
+    };
+
+    if scale > 1.0 + f64::EPSILON {
+        // When wider than the canonical layout, keep the height and stretch
+        // the grid horizontally. Single media fill the extra space with their
+        // blurred backdrop, while album tiles crop their content.
+        stretch_rects_horizontally(&layout.rects, scale)
+    } else if (scale - 1.0).abs() > f64::EPSILON {
+        scale_rects(&layout.rects, scale)
+    } else {
+        layout.rects.clone()
+    }
+}
+
 /// Stretches the rects of the layout horizontally by the given factor,
 /// keeping their vertical positions and heights unchanged.
 fn stretch_rects_horizontally(rects: &[Rect], factor: f64) -> Vec<Rect> {
@@ -547,5 +559,83 @@ fn update_class(widget: &gtk::Widget, class: &str, enabled: bool) {
 fn clear_edge_classes(tile: &MediaTile) {
     for class in ["edge-left", "edge-right", "edge-top", "edge-bottom"] {
         tile.remove_css_class(class);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn single_layout(ratio: f64) -> AlbumLayout {
+        album_layout::calculate_album_grid(
+            &[PhysicalSize {
+                width: ratio,
+                height: 1.0,
+            }],
+            MAX_WIDTH,
+            MAX_HEIGHT,
+            MIN_TILE_WIDTH,
+            SPACING,
+        )
+    }
+
+    #[test]
+    fn measured_height_matches_allocation() {
+        for ratio in [9.0 / 16.0, 1.6] {
+            let layout = single_layout(ratio);
+
+            for width in [layout.width * 0.5, layout.width, layout.width + 30.0] {
+                let measured = measured_height(&layout, width);
+                let rects = allocated_rects(&layout, width);
+                let (_, allocated_height) = bounds(&rects);
+
+                assert_eq!(measured, allocated_height.round() as i32);
+            }
+        }
+    }
+
+    #[test]
+    fn single_media_stretches_without_growing_when_allocated_wider() {
+        for ratio in [9.0 / 16.0, 1.6] {
+            let layout = single_layout(ratio);
+            let width = layout.width + 30.0;
+
+            let measured = measured_height(&layout, width);
+            let rects = allocated_rects(&layout, width);
+            let (allocated_width, allocated_height) = bounds(&rects);
+
+            assert_eq!(measured, layout.height.round() as i32);
+            assert_eq!(allocated_height, layout.height);
+            assert!((allocated_width - width).abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn multi_item_album_stretches_without_growing() {
+        let layout = album_layout::calculate_album_grid(
+            &[
+                PhysicalSize {
+                    width: 1.6,
+                    height: 1.0,
+                },
+                PhysicalSize {
+                    width: 1.6,
+                    height: 1.0,
+                },
+            ],
+            MAX_WIDTH,
+            MAX_HEIGHT,
+            MIN_TILE_WIDTH,
+            SPACING,
+        );
+        let width = layout.width + 30.0;
+
+        let measured = measured_height(&layout, width);
+        let rects = allocated_rects(&layout, width);
+        let (allocated_width, allocated_height) = bounds(&rects);
+
+        assert_eq!(measured, layout.height.round() as i32);
+        assert_eq!(allocated_height, layout.height);
+        assert!((allocated_width - width).abs() <= 1.0);
     }
 }

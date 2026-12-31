@@ -173,11 +173,10 @@ impl PlaybackManager {
         *self.0.current_path.borrow_mut() = Some(glib::GString::from(path));
 
         let media = &self.0.media_file;
-        media.pause();
-        media.clear();
         if media.is_prepared() {
             media.stream_unprepared();
         }
+        media.clear();
         media.invalidate_contents();
         media.set_filename(Some(path));
 
@@ -276,11 +275,11 @@ impl PlaybackManager {
         *self.0.on_error.borrow_mut() = None;
         *self.0.current_path.borrow_mut() = None;
 
-        self.0.media_file.pause();
-        self.0.media_file.clear();
-        if self.0.media_file.is_prepared() {
-            self.0.media_file.stream_unprepared();
+        let media = &self.0.media_file;
+        if media.is_prepared() {
+            media.stream_unprepared();
         }
-        self.0.media_file.invalidate_contents();
+        media.clear();
+        media.invalidate_contents();
     }
 }
