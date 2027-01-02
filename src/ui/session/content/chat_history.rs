@@ -89,6 +89,9 @@ mod imp {
         /// as `(chat_id, message_id)`. Used when jumping to a replied message
         /// that belongs to another chat.
         pub(super) pending_jump: Cell<(i64, i64)>,
+        /// Whether the pending jump should highlight the target message. Used
+        /// for links and other jumps that should stand out.
+        pub(super) pending_jump_highlight: Cell<bool>,
         pub(super) is_auto_scrolling: Cell<bool>,
         pub(super) is_loading_messages: Cell<bool>,
         pub(super) sticky: Cell<bool>,
@@ -1642,6 +1645,7 @@ impl ChatHistory {
             );
 
             let pending_jump = imp.pending_jump.take();
+            let pending_jump_highlight = imp.pending_jump_highlight.replace(false);
             let shows_topic_list = context.is_chat() && context.chat().shows_topics();
             if !shows_topic_list {
                 let model = if pending_jump.0 == context.chat().id() && pending_jump.1 != 0 {
@@ -1650,6 +1654,9 @@ impl ChatHistory {
                         context.chat().id(),
                         pending_jump.1
                     );
+                    if pending_jump_highlight {
+                        imp.pending_highlight.set(pending_jump.1);
+                    }
                     model::ChatHistoryModel::new_for_message(context, pending_jump.1)
                 } else {
                     model::ChatHistoryModel::new(context)
@@ -2138,125 +2145,35 @@ impl ChatHistory {
         self.set_history_model(&model);
     }
 
-    /// Opens a link to a Telegram chat or message in the client, or falls
-    /// back to the default URI handler for other links.
-    pub(crate) fn open_telegram_link(&self, url: &str) {
-        let Some(chat) = self.chat() else {
-            utils::open_uri(url);
-            return;
-        };
-        let session = chat.session_();
-        let client_id = session.client_().id();
-        let url = url.to_string();
-
-        utils::spawn(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            async move {
-                let link_type =
-                    match tdlib::functions::get_internal_link_type(url.clone(), client_id).await {
-                        Ok(link_type) => link_type,
-                        Err(e) => {
-                            log::debug!("Failed to resolve Telegram link: {e:?}");
-                            utils::open_uri(&url);
-                            return;
-                        }
-                    };
-
-                match link_type {
-                    tdlib::enums::InternalLinkType::Message(_) => {
-                        let info =
-                            match tdlib::functions::get_message_link_info(url.clone(), client_id)
-                                .await
-                            {
-                                Ok(tdlib::enums::MessageLinkInfo::MessageLinkInfo(info)) => info,
-                                Err(e) => {
-                                    log::debug!("Failed to resolve Telegram message link: {e:?}");
-                                    utils::open_uri(&url);
-                                    return;
-                                }
-                            };
-
-                        if info.chat_id == 0 {
-                            utils::open_uri(&url);
-                            return;
-                        }
-
-                        if let Some(message) = info.message {
-                            obj.jump_to_message_in_chat(info.chat_id, message.id);
-                            return;
-                        }
-
-                        obj.open_chat_in_chat_history(&session, info.chat_id, &url)
-                            .await;
-                    }
-                    tdlib::enums::InternalLinkType::PublicChat(data) => {
-                        match tdlib::functions::search_public_chat(data.chat_username, client_id)
-                            .await
-                        {
-                            Ok(tdlib::enums::Chat::Chat(chat)) => {
-                                obj.open_chat_in_chat_history(&session, chat.id, &url).await;
-                            }
-                            Err(e) => {
-                                log::debug!("Failed to resolve public chat link: {e:?}");
-                                utils::open_uri(&url);
-                            }
-                        }
-                    }
-                    _ => utils::open_uri(&url),
-                }
-            }
-        ));
-    }
-
-    async fn open_chat_in_chat_history(
-        &self,
-        session: &model::ClientStateSession,
-        chat_id: i64,
-        url: &str,
-    ) {
-        if session.try_chat(chat_id).is_none() {
-            let client_id = session.client_().id();
-            if let Err(e) = tdlib::functions::get_chat(chat_id, client_id).await {
-                log::warn!("Failed to download chat {chat_id}: {e:?}");
-                utils::open_uri(url);
-                return;
-            }
-        }
-
-        let Some(chat) = session.wait_for_chat(chat_id).await else {
-            log::warn!("Chat {chat_id} is still not known after downloading it");
-            utils::open_uri(url);
-            return;
-        };
-
-        if self.chat().as_ref() == Some(&chat) {
-            return;
-        }
-        if self.thread().is_some_and(|thread| {
-            thread
-                .root_chat()
-                .is_some_and(|root_chat| root_chat.id() == chat.id())
-        }) {
-            self.emit_by_name::<()>("thread-closed", &[]);
-            return;
-        }
-
-        let session_ui = utils::ancestor::<_, ui::Session>(self);
-        session_ui.select_chat(chat.id());
-    }
-
     /// Shows the message with the specified id of the chat with the specified
     /// id, selecting that chat if needed.
     pub(crate) fn jump_to_message_in_chat(&self, chat_id: i64, message_id: i64) {
-        let Some(current_chat) = self.chat() else {
+        self.jump_to_message_in_chat_with_highlight(chat_id, message_id, false);
+    }
+
+    /// Shows the message with the specified id of the chat with the specified
+    /// id and briefly highlights it, selecting that chat if needed.
+    pub(crate) fn reveal_message_in_chat(&self, chat_id: i64, message_id: i64) {
+        self.jump_to_message_in_chat_with_highlight(chat_id, message_id, true);
+    }
+
+    fn jump_to_message_in_chat_with_highlight(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        highlight: bool,
+    ) {
+        let Some(session) = self
+            .ancestor(ui::Session::static_type())
+            .and_downcast::<ui::Session>()
+            .and_then(|session| session.model())
+            .or_else(|| self.chat().map(|chat| chat.session_()))
+        else {
             return;
         };
 
-        let session = current_chat.session_();
-
         if let Some(chat) = session.try_chat(chat_id) {
-            self.jump_to_message_in_chat_now(&chat, message_id);
+            self.jump_to_message_in_chat_now(&chat, message_id, highlight);
             return;
         }
 
@@ -2278,7 +2195,7 @@ impl ChatHistory {
                 }
 
                 match session.wait_for_chat(chat_id).await {
-                    Some(chat) => obj.jump_to_message_in_chat_now(&chat, message_id),
+                    Some(chat) => obj.jump_to_message_in_chat_now(&chat, message_id, highlight),
                     None => log::warn!("Chat {chat_id} is still not known after downloading it"),
                 }
             }
@@ -2287,9 +2204,9 @@ impl ChatHistory {
 
     /// Shows the message with the specified id of the specified chat,
     /// selecting the chat if needed.
-    fn jump_to_message_in_chat_now(&self, chat: &model::Chat, message_id: i64) {
+    fn jump_to_message_in_chat_now(&self, chat: &model::Chat, message_id: i64, highlight: bool) {
         if self.chat().as_ref() == Some(chat) {
-            self.jump_to_message(message_id);
+            self.jump_to_message_with_highlight(message_id, highlight);
             return;
         }
 
@@ -2298,6 +2215,7 @@ impl ChatHistory {
         // The chat is about to be switched. Ask the context switch to open
         // the history at the message instead of at its default position.
         imp.pending_jump.set((chat.id(), message_id));
+        imp.pending_jump_highlight.set(highlight);
 
         if self.thread().is_some_and(|thread| {
             thread

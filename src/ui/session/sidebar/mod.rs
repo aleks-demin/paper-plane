@@ -734,12 +734,9 @@ impl Sidebar {
                 }
             ));
 
-            let page = imp.chat_stack.add_titled_with_icon(
-                &sidebar_chat_list,
-                Some(&name),
-                &title,
-                &icon,
-            );
+            let page =
+                imp.chat_stack
+                    .add_titled_with_icon(&sidebar_chat_list, Some(&name), &title, &icon);
             update_view_stack_page(&chat_list, &page);
 
             let mut handlers = Vec::new();

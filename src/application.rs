@@ -35,15 +35,30 @@ mod imp {
             log::debug!("GtkApplication<Application>::activate");
 
             let obj = self.obj();
-
-            if self.window.get().is_none() {
-                let window = ui::Window::new(&obj);
-                self.window
-                    .set(window.downgrade())
-                    .expect("Window already set.");
-            }
-
+            obj.ensure_main_window();
             obj.present_main_window();
+        }
+
+        fn open(&self, files: &[gio::File], _hint: &str) {
+            log::debug!("GtkApplication<Application>::open");
+
+            let obj = self.obj();
+            let is_cold_start = obj.imp().window.get().is_none();
+            obj.ensure_main_window();
+            obj.present_main_window();
+
+            for file in files {
+                let uri = file.uri();
+                if crate::telegram_link::is_telegram_url(&uri) {
+                    if is_cold_start {
+                        obj.main_window().open_telegram_link_on_startup(&uri);
+                    } else {
+                        obj.main_window().open_telegram_link(&uri);
+                    }
+                } else {
+                    log::debug!("Ignoring non-Telegram URI: {uri}");
+                }
+            }
         }
 
         fn startup(&self) {
@@ -87,11 +102,22 @@ impl Application {
         glib::Object::builder()
             .property("application-id", config::APP_ID)
             .property("resource-base-path", "/app/drey/paper-plane/")
+            .property("flags", gio::ApplicationFlags::HANDLES_OPEN)
             .build()
     }
 
     fn main_window(&self) -> ui::Window {
         self.imp().window.get().unwrap().upgrade().unwrap()
+    }
+
+    fn ensure_main_window(&self) {
+        if self.imp().window.get().is_none() {
+            let window = ui::Window::new(self);
+            self.imp()
+                .window
+                .set(window.downgrade())
+                .expect("Window already set.");
+        }
     }
 
     /// Presents the main window, releasing the background hold if the app was

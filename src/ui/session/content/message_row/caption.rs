@@ -293,11 +293,11 @@ impl MessageCaption {
             return glib::Propagation::Stop;
         }
 
-        if let Some(chat_history) = self
-            .ancestor(ui::ChatHistory::static_type())
-            .and_downcast::<ui::ChatHistory>()
+        if let Some(session) = self
+            .ancestor(ui::Session::static_type())
+            .and_downcast::<ui::Session>()
         {
-            chat_history.open_telegram_link(uri);
+            session.open_telegram_link(uri);
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed

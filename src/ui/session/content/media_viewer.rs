@@ -1329,7 +1329,13 @@ impl MediaViewer {
         }
 
         if uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("tg://") {
-            utils::open_uri(uri);
+            let Some(session) = self
+                .ancestor(Session::static_type())
+                .and_downcast::<Session>()
+            else {
+                return glib::Propagation::Stop;
+            };
+            session.open_telegram_link(uri);
             return glib::Propagation::Stop;
         }
 

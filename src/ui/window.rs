@@ -147,6 +147,15 @@ impl Window {
         self.client_manager_view().select_chat(client_id, chat_id);
     }
 
+    pub(crate) fn open_telegram_link(&self, url: &str) {
+        self.client_manager_view().open_telegram_link(url);
+    }
+
+    pub(crate) fn open_telegram_link_on_startup(&self, url: &str) {
+        self.client_manager_view()
+            .open_telegram_link_on_startup(url);
+    }
+
     pub(crate) fn client_manager_view(&self) -> &ui::ClientManagerView {
         &self.imp().client_manager_view
     }

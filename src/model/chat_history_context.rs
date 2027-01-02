@@ -866,9 +866,10 @@ impl ChatHistoryContext {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tdlib::enums::MessageTopic;
     use tdlib::types::MessageTopicThread;
+
+    use super::*;
 
     fn thread_topic(message_thread_id: i64) -> MessageTopic {
         MessageTopic::Thread(MessageTopicThread { message_thread_id })

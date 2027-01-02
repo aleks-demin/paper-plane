@@ -12,6 +12,7 @@ mod i18n;
 mod model;
 mod rich_text;
 mod strings;
+mod telegram_link;
 mod types;
 mod utils;
 

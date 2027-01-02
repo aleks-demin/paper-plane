@@ -308,11 +308,11 @@ impl MessageInlineKeyboard {
     }
 
     fn open_url(&self, url: &str) {
-        if let Some(chat_history) = self
-            .ancestor(ui::ChatHistory::static_type())
-            .and_downcast::<ui::ChatHistory>()
+        if let Some(session) = self
+            .ancestor(ui::Session::static_type())
+            .and_downcast::<ui::Session>()
         {
-            chat_history.open_telegram_link(url);
+            session.open_telegram_link(url);
         } else {
             utils::open_uri(url);
         }

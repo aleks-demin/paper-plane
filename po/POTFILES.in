@@ -169,6 +169,7 @@ src/ui/session/sidebar/selection.rs
 src/ui/session/sidebar/settings.blp
 src/ui/session/sidebar/settings.rs
 src/ui/session/sidebar/tab_bar.blp
+src/ui/session/telegram_link.rs
 src/ui/window.blp
 src/ui/window.rs
 src/utils.rs

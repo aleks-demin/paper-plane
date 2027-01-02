@@ -32,6 +32,9 @@ mod imp {
         pub(super) last_used_session: RefCell<Option<String>>,
         pub(super) active_client_credentials_handler:
             RefCell<Option<(model::Client, glib::SignalHandlerId)>>,
+        /// Links received during application startup, before TDLib has
+        /// restored the active session.
+        pub(super) startup_links: RefCell<Vec<String>>,
         #[template_child]
         pub(super) animated_bin: TemplateChild<ui::AnimatedBin>,
     }
@@ -90,7 +93,7 @@ mod imp {
 
     #[gtk::template_callbacks]
     impl ClientManagerView {
-        fn set_active_client(&self, client: &model::Client) {
+        pub(super) fn set_active_client(&self, client: &model::Client) {
             let obj = &*self.obj();
 
             let old_active_client = obj.active_client();
@@ -231,6 +234,139 @@ impl ClientManagerView {
                 }
             }
         ));
+    }
+
+    /// Opens the given Telegram link in the active session, ignoring it if no
+    /// session is currently open.
+    pub(crate) fn open_telegram_link(&self, url: &str) {
+        if let Some(session) = self.active_session() {
+            session.open_telegram_link(url);
+        } else {
+            log::debug!("Ignoring Telegram link without an open session: {url}");
+        }
+    }
+
+    /// Opens a link passed to the application on startup. If TDLib is still
+    /// restoring the active session, the link is kept until the session is
+    /// ready, and discarded if the client turns out to require authentication.
+    pub(crate) fn open_telegram_link_on_startup(&self, url: &str) {
+        if let Some(session) = self.active_session() {
+            session.open_telegram_link(url);
+            return;
+        }
+
+        let should_watch = {
+            let mut links = self.imp().startup_links.borrow_mut();
+            let was_empty = links.is_empty();
+            links.push(url.to_string());
+            was_empty
+        };
+
+        if should_watch {
+            self.watch_startup_links();
+        }
+    }
+
+    fn watch_startup_links(&self) {
+        let Some(client) = self.active_client() else {
+            self.discard_startup_links("no active client");
+            return;
+        };
+
+        self.handle_startup_client_state(&client);
+
+        if self.imp().startup_links.borrow().is_empty() {
+            return;
+        }
+
+        client.connect_state_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |client| {
+                obj.handle_startup_client_state(client);
+            }
+        ));
+
+        if let Some(auth) = client.state().and_downcast::<model::ClientStateAuth>() {
+            auth.connect_state_notify(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |auth| {
+                    if auth.state().is_some() {
+                        obj.discard_startup_links("authentication required");
+                    }
+                }
+            ));
+        }
+    }
+
+    fn handle_startup_client_state(&self, client: &model::Client) {
+        if self.imp().startup_links.borrow().is_empty() {
+            return;
+        }
+
+        let Some(state) = client.state() else {
+            return;
+        };
+
+        if state.is::<model::ClientStateSession>() {
+            glib::idle_add_local_once(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || {
+                    obj.flush_startup_links();
+                }
+            ));
+        } else if let Some(auth) = state.downcast_ref::<model::ClientStateAuth>() {
+            if auth.state().is_some() {
+                self.discard_startup_links("authentication required");
+            }
+        } else {
+            self.discard_startup_links("active client is not in a session");
+        }
+    }
+
+    fn flush_startup_links(&self) {
+        let links = std::mem::take(&mut *self.imp().startup_links.borrow_mut());
+        if links.is_empty() {
+            return;
+        }
+
+        let Some(session) = self.active_session() else {
+            for link in links {
+                log::debug!("Ignoring Telegram link without an open session: {link}");
+            }
+            return;
+        };
+
+        for link in links {
+            session.open_telegram_link(&link);
+        }
+    }
+
+    fn discard_startup_links(&self, reason: &str) {
+        for link in std::mem::take(&mut *self.imp().startup_links.borrow_mut()) {
+            log::debug!("Ignoring Telegram link without an open session ({reason}): {link}");
+        }
+    }
+
+    fn active_session(&self) -> Option<ui::Session> {
+        let client = self.active_client()?;
+        client
+            .state()?
+            .downcast::<model::ClientStateSession>()
+            .ok()?;
+
+        let mut child = self.first_child();
+        while let Some(ref c) = child {
+            if let Some(session) = c.downcast_ref::<ui::Session>() {
+                return Some(session.clone());
+            }
+
+            child = c.first_child();
+        }
+
+        None
     }
 
     pub(crate) fn select_chat(&self, client_id: ClientId, chat_id: ChatId) {

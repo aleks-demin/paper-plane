@@ -300,15 +300,15 @@ impl MessageSponsored {
             return;
         }
 
-        let Some(chat_history) = self
-            .ancestor(ui::ChatHistory::static_type())
-            .and_downcast::<ui::ChatHistory>()
+        let Some(session) = self
+            .ancestor(ui::Session::static_type())
+            .and_downcast::<ui::Session>()
         else {
             utils::open_uri(&url);
             return;
         };
 
-        chat_history.open_telegram_link(&url);
+        session.open_telegram_link(&url);
     }
 
     fn set_accent(&self, accent_color_id: Option<i32>) {

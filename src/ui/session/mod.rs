@@ -3,6 +3,7 @@ mod contacts_window;
 mod content;
 mod playback_manager;
 mod sidebar;
+mod telegram_link;
 
 use std::cell::OnceCell;
 use std::sync::OnceLock;
@@ -494,6 +495,12 @@ impl Session {
         self.imp()
             .content
             .jump_to_message_in_chat(chat_id, message_id);
+    }
+
+    pub(crate) fn reveal_message_in_chat(&self, chat_id: i64, message_id: i64) {
+        self.imp()
+            .content
+            .reveal_message_in_chat(chat_id, message_id);
     }
 
     pub(crate) fn begin_chats_search(&self) {
