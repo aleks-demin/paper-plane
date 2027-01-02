@@ -65,7 +65,7 @@
                 {
                     "type": "git",
                     "url": "https://gitlab.gnome.org/GNOME/gtk.git",
-                    "tag": "4.24.2"
+                    "tag": "4.25.1"
                 },
                 {
                     "type": "patch",

@@ -20,7 +20,7 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
    GtkAdjustment *adjustment[2];
    GtkScrollablePolicy scroll_policy[2];
    GtkListTabBehavior tab_behavior;
-@@ -98,6 +99,7 @@
+@@ -99,6 +100,7 @@
    PROP_HADJUSTMENT,
    PROP_HSCROLL_POLICY,
    PROP_ORIENTATION,
@@ -28,7 +28,7 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
    PROP_VADJUSTMENT,
    PROP_VSCROLL_POLICY,
  
-@@ -149,10 +151,23 @@
+@@ -162,10 +164,23 @@
  gtk_list_base_adjustment_is_flipped (GtkListBase    *self,
                                       GtkOrientation  orientation)
  {
@@ -55,7 +55,7 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
  }
  
  static void
-@@ -331,8 +346,7 @@
+@@ -345,8 +360,7 @@
  {
    GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
  
@@ -65,7 +65,7 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
      steps = -steps;
  
    if (orientation == priv->orientation)
-@@ -723,6 +737,10 @@
+@@ -737,6 +751,10 @@
        g_value_set_enum (value, priv->scroll_policy[GTK_ORIENTATION_HORIZONTAL]);
        break;
  
@@ -76,7 +76,7 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
      case PROP_ORIENTATION:
        g_value_set_enum (value, priv->orientation);
        break;
-@@ -789,6 +807,22 @@
+@@ -803,6 +821,22 @@
  }
  
  static void
@@ -99,7 +99,7 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
  gtk_list_base_set_property (GObject      *object,
                              guint         property_id,
                              const GValue *value,
-@@ -807,6 +841,10 @@
+@@ -821,6 +855,10 @@
        gtk_list_base_set_scroll_policy (self, GTK_ORIENTATION_HORIZONTAL, g_value_get_enum (value));
        break;
  
@@ -110,7 +110,20 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
      case PROP_ORIENTATION:
        {
          GtkOrientation orientation = g_value_get_enum (value);
-@@ -1302,6 +1340,18 @@
+@@ -855,7 +893,11 @@
+   GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
+   guint items_before;
+ 
+-  items_before = round (priv->center_widgets * CLAMP (priv->anchor_align_along, 0, 1));
++  /* Keep the widget window balanced around the anchor instead of moving it
++   * with the anchor's alignment in the viewport. Redistributing the widgets
++   * on every scroll step makes the item manager destroy and recreate large
++   * parts of the window whenever the anchor item changes. */
++  items_before = priv->center_widgets / 2;
+   return gtk_list_item_tracker_set_position (priv->item_manager,
+                                              priv->anchor,
+                                              anchor_pos,
+@@ -1367,6 +1409,18 @@
                               g_object_interface_find_property (iface, "vscroll-policy"));
  
    /**
@@ -129,7 +142,7 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
     * GtkListBase:orientation:
     *
     * The orientation of the list. See GtkOrientable:orientation
-@@ -1475,7 +1525,7 @@
+@@ -1540,7 +1594,7 @@
    else
      delta_x = 0;
  
@@ -138,7 +151,7 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
      delta_x = - delta_x;
  
    height = gtk_widget_get_height (GTK_WIDGET (self));
-@@ -1487,6 +1537,9 @@
+@@ -1552,6 +1606,9 @@
    else
      delta_y = 0;
  
@@ -148,7 +161,7 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
    if (delta_x != 0 || delta_y != 0)
      add_autoscroll (self, delta_x, delta_y);
    else
-@@ -1518,20 +1571,27 @@
+@@ -1583,20 +1640,27 @@
                                     int          height)
  {
    GtkAllocation child_allocation;
@@ -180,7 +193,7 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
            child_allocation.y = y;
          }
        child_allocation.width = width;
-@@ -1539,14 +1599,20 @@
+@@ -1604,14 +1668,20 @@
      }
    else
      {
@@ -204,7 +217,7 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
            child_allocation.y = x;
          }
        child_allocation.width = height;
-@@ -1610,8 +1676,10 @@
+@@ -1675,8 +1745,10 @@
    GtkListBasePrivate *priv = gtk_list_base_get_instance_private (self);
    GtkWidget *widget = GTK_WIDGET (self);
  
@@ -216,19 +229,6 @@ diff --git a/gtk/gtklistbase.c b/gtk/gtklistbase.c
  
    gtk_list_base_get_adjustment_values (self, OPPOSITE_ORIENTATION (priv->orientation), across_out, NULL, NULL);
    gtk_list_base_get_adjustment_values (self, priv->orientation, along_out, NULL, NULL);
-@@ -2299,7 +2367,11 @@
-   g_return_if_fail (isfinite (anchor_align_across));
-   g_return_if_fail (isfinite (anchor_align_along));
- 
--  items_before = round (priv->center_widgets * CLAMP (anchor_align_along, 0, 1));
-+  /* Keep the widget window balanced around the anchor instead of moving it
-+   * with the anchor's alignment in the viewport. Redistributing the widgets
-+   * on every scroll step makes the item manager destroy and recreate large
-+   * parts of the window whenever the anchor item changes. */
-+  items_before = priv->center_widgets / 2;
-   gtk_list_item_tracker_set_position (priv->item_manager,
-                                       priv->anchor,
-                                       anchor_pos,
 diff --git a/gtk/gtklistview.c b/gtk/gtklistview.c
 --- a/gtk/gtklistview.c
 +++ b/gtk/gtklistview.c
