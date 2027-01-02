@@ -1833,6 +1833,7 @@ name = "paper-plane"
 version = "0.1.0-beta.5"
 dependencies = [
  "anyhow",
+ "ashpd",
  "async-channel",
  "ellipse",
  "flate2",

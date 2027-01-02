@@ -17,6 +17,7 @@ pkg-config = ["tdlib/pkg-config"]
 [dependencies]
 adw = { version = "0.9", package = "libadwaita", features = ["v1_8"] }
 anyhow = "1"
+ashpd = { version = "0.14", default-features = false, features = ["background"] }
 async-channel = "2"
 ellipse = "0.2"
 flate2 = "1"

@@ -37,6 +37,17 @@ template $PaplGeneralSettings : Adw.Bin {
           valign: center;
         }
       }
+
+      Adw.ActionRow start_on_login_row {
+        visible: false;
+        title: _("Start on Login");
+        subtitle: _("Start Paper Plane in the background when you log in");
+        activatable-widget: start_on_login_switch;
+
+        Switch start_on_login_switch {
+          valign: center;
+        }
+      }
     }
   };
 }

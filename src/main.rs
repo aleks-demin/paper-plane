@@ -3,6 +3,7 @@
 #![allow(clippy::format_push_string)]
 
 mod application;
+mod autostart;
 mod ui;
 #[rustfmt::skip]
 #[allow(clippy::all)]
@@ -77,6 +78,10 @@ fn main() -> glib::ExitCode {
                 application_opts.test_dc = true;
             }
 
+            if dict.contains("background") {
+                application_opts.background = true;
+            }
+
             let client_id: Option<i32> = dict.lookup("client-id").unwrap();
             let client_secret: Option<String> = dict.lookup("client-secret").unwrap();
 
@@ -127,6 +132,7 @@ fn main() -> glib::ExitCode {
 pub(crate) struct ApplicationOptions {
     pub(crate) data_dir: PathBuf,
     pub(crate) test_dc: bool,
+    pub(crate) background: bool,
     pub(crate) client_id: Option<i32>,
     pub(crate) client_secret: Option<String>,
 }
@@ -135,6 +141,7 @@ impl Default for ApplicationOptions {
         Self {
             data_dir: PathBuf::from(glib::user_data_dir().to_str().unwrap()).join("paper-plane"),
             test_dc: Default::default(),
+            background: false,
             client_id: None,
             client_secret: None,
         }
@@ -184,6 +191,15 @@ fn setup_cli<A: IsA<gio::Application>>(app: A) -> A {
         glib::OptionFlags::NONE,
         glib::OptionArg::None,
         &gettext("Whether to use a test data center on first account"),
+        None,
+    );
+
+    app.add_main_option(
+        "background",
+        b'b'.into(),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::None,
+        &gettext("Start in the background without showing the main window"),
         None,
     );
 

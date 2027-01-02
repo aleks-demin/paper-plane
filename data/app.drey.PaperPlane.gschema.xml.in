@@ -26,6 +26,11 @@
       <summary>Run in Background</summary>
       <description>Whether to keep running after closing the window to continue receiving notifications</description>
     </key>
+    <key name="start-on-login" type="b">
+      <default>false</default>
+      <summary>Start on Login</summary>
+      <description>Whether to start Paper Plane automatically in the background when the user logs in</description>
+    </key>
     <key name="color-scheme" type="s">
       <choices>
         <choice value="default"/>

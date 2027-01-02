@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 
@@ -19,6 +20,8 @@ mod imp {
     pub(crate) struct Application {
         pub(super) window: OnceCell<glib::WeakRef<ui::Window>>,
         pub(super) background_hold: RefCell<Option<gio::ApplicationHoldGuard>>,
+        /// Whether the first activation should stay in the background.
+        pub(super) background_startup: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -34,14 +37,25 @@ mod imp {
         fn activate(&self) {
             log::debug!("GtkApplication<Application>::activate");
 
+            let start_in_background = self.background_startup.replace(false);
             let obj = self.obj();
             obj.ensure_main_window();
-            obj.present_main_window();
+
+            if start_in_background {
+                obj.enter_background();
+                obj.main_window()
+                    .client_manager_view()
+                    .set_chats_open(false);
+                log::debug!("Started in background");
+            } else {
+                obj.present_main_window();
+            }
         }
 
         fn open(&self, files: &[gio::File], _hint: &str) {
             log::debug!("GtkApplication<Application>::open");
 
+            self.background_startup.replace(false);
             let obj = self.obj();
             let is_cold_start = obj.imp().window.get().is_none();
             obj.ensure_main_window();
@@ -70,6 +84,12 @@ mod imp {
 
             self.parent_startup();
 
+            self.background_startup.set(
+                crate::APPLICATION_OPTS
+                    .get()
+                    .is_some_and(|opts| opts.background),
+            );
+
             let obj = self.obj();
 
             // Set icons for shell
@@ -78,6 +98,7 @@ mod imp {
             obj.setup_gactions();
             obj.setup_accels();
             obj.load_color_scheme();
+            crate::autostart::reconcile();
         }
     }
 
