@@ -476,8 +476,8 @@ pub(crate) fn message_content_preview(message: &model::Message) -> PreviewText {
         MessageExpiredPhoto => gettext("Photo has expired").into(),
         MessageSticker(data) => message_sticker(&data.sticker.emoji).into(),
         MessageVideo(data) => message_video(&data.caption),
-        MessageExpiredVideo => gettext("Video has expired").into(),
-        MessageVideoNote(_) => gettext("Video Message").into(),
+        MessageExpiredVideo | MessageExpiredVideoNote => gettext("Video has expired").into(),
+        MessageVideoNote(_) => gettext("Video Note").into(),
         MessageVoiceNote(data) => message_voice_note(&data.caption),
         MessageAnimatedEmoji(data) => data.emoji.into(),
         MessageDice(data) => data.emoji.into(),
@@ -963,7 +963,9 @@ fn message_pin_message(id: MessageId, chat: &model::Chat, sender: &model::Messag
             MessagePhoto(_) | MessageExpiredPhoto => gettext("{sender} pinned a photo"),
             MessageSticker(_) => gettext("{sender} pinned a sticker"),
             MessageVideo(_) | MessageExpiredVideo => gettext("{sender} pinned a video"),
-            MessageVideoNote(_) => gettext("{sender} pinned a video message"),
+            MessageVideoNote(_) | MessageExpiredVideoNote => {
+                gettext("{sender} pinned a video note")
+            }
             MessageVoiceNote(_) => gettext("{sender} pinned a voice message"),
             _ => gettext("{sender} pinned a message"),
         },

@@ -56,6 +56,7 @@ pub(crate) use self::message_row::MessageSponsored;
 pub(crate) use self::message_row::MessageSticker;
 pub(crate) use self::message_row::MessageText;
 pub(crate) use self::message_row::MessageVenue;
+pub(crate) use self::message_row::MessageVideoNote;
 pub(crate) use self::message_row::MessageVoiceNote;
 pub(crate) use self::message_row::ReactionsChooser;
 pub(crate) use self::message_row::Row as MessageRow;

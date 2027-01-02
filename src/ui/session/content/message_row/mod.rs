@@ -22,6 +22,7 @@ mod sponsored;
 mod sticker;
 mod text;
 mod venue;
+mod video_note;
 mod voice;
 
 use std::cell::Cell;
@@ -62,6 +63,7 @@ pub(crate) use self::sponsored::MessageSponsored;
 pub(crate) use self::sticker::MessageSticker;
 pub(crate) use self::text::MessageText;
 pub(crate) use self::venue::MessageVenue;
+pub(crate) use self::video_note::MessageVideoNote;
 pub(crate) use self::voice::MessageVoiceNote;
 use super::save;
 use super::save::SaveDestination;
@@ -80,6 +82,7 @@ enum ContentKind {
     Media,
     Animation,
     Document,
+    VideoNote,
     Voice,
     Location,
     Venue,
@@ -127,6 +130,7 @@ impl ContentKind {
                 Self::Sticker
             }
             MessageDocument(_) => Self::Document,
+            MessageVideoNote(_) => Self::VideoNote,
             MessageVoiceNote(_) => Self::Voice,
             MessageVenue(_) => Self::Venue,
             _ => Self::Text,
@@ -138,6 +142,7 @@ impl ContentKind {
             Self::Text => Some("text"),
             Self::Media | Self::Animation => Some("media"),
             Self::Document => Some("document"),
+            Self::VideoNote => Some("video-note"),
             Self::Voice => Some("voice"),
             Self::Location => Some("location"),
             Self::Venue => Some("venue"),
@@ -1215,6 +1220,7 @@ fn create_body(kind: ContentKind) -> gtk::Widget {
         ContentKind::Media => <ui::MessageMedia as ui::MessageBodyExt>::new().upcast(),
         ContentKind::Animation => <ui::MessageAnimation as ui::MessageBodyExt>::new().upcast(),
         ContentKind::Document => <ui::MessageDocument as ui::MessageBodyExt>::new().upcast(),
+        ContentKind::VideoNote => <ui::MessageVideoNote as ui::MessageBodyExt>::new().upcast(),
         ContentKind::Voice => <ui::MessageVoiceNote as ui::MessageBodyExt>::new().upcast(),
         ContentKind::Location => <ui::MessageLocation as ui::MessageBodyExt>::new().upcast(),
         ContentKind::Venue => <ui::MessageVenue as ui::MessageBodyExt>::new().upcast(),
@@ -1253,6 +1259,10 @@ fn set_body_message(kind: ContentKind, body: &gtk::Widget, message: &glib::Objec
             .downcast_ref::<ui::MessageDocument>()
             .unwrap()
             .set_message(message.downcast_ref().unwrap()),
+        ContentKind::VideoNote => body
+            .downcast_ref::<ui::MessageVideoNote>()
+            .unwrap()
+            .set_message(message.downcast_ref().unwrap()),
         ContentKind::Voice => body
             .downcast_ref::<ui::MessageVoiceNote>()
             .unwrap()
@@ -1282,6 +1292,7 @@ fn clear_body(kind: ContentKind, body: &gtk::Widget) {
         ContentKind::Media => body.downcast_ref::<ui::MessageMedia>().unwrap().clear(),
         ContentKind::Animation => body.downcast_ref::<ui::MessageAnimation>().unwrap().clear(),
         ContentKind::Document => body.downcast_ref::<ui::MessageDocument>().unwrap().clear(),
+        ContentKind::VideoNote => body.downcast_ref::<ui::MessageVideoNote>().unwrap().clear(),
         ContentKind::Voice => body.downcast_ref::<ui::MessageVoiceNote>().unwrap().clear(),
         ContentKind::Location => body.downcast_ref::<ui::MessageLocation>().unwrap().clear(),
         ContentKind::Venue => body.downcast_ref::<ui::MessageVenue>().unwrap().clear(),

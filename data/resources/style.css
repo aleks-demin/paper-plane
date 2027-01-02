@@ -250,7 +250,8 @@ messagebubble > box {
   padding: 6px 9px;
 }
 
-/* Stickers and sponsored cards reuse the bubble shell with a different frame. */
+/* Stickers, video notes and sponsored cards reuse the bubble shell with a
+ * different frame. */
 messagebubble.sticker:not(.outgoing):dir(ltr),
 messagebubble.sticker.outgoing:dir(rtl),
 messagebubble.sticker.outgoing:dir(ltr),
@@ -263,13 +264,15 @@ messagebubble.sponsored:not(.outgoing):dir(rtl) {
   margin-right: 0;
 }
 
-messagebubble.sticker {
+messagebubble.sticker,
+messagebubble.video-note:not(.search-highlighted) {
   background: transparent;
   border-radius: 0;
   box-shadow: none;
 }
 
-messagebubble.sticker > box {
+messagebubble.sticker > box,
+messagebubble.video-note:not(.search-highlighted) > box {
   padding: 0;
 }
 
@@ -433,6 +436,32 @@ messagebubble.venue .suffix {
 
 messagebubble.venue .suffix {
   margin-bottom: 3px;
+}
+
+messagebubble.video-note circularprogressbar {
+  color: white;
+}
+
+messagebubble.video-note .video-note-play {
+  color: white;
+  -gtk-icon-shadow: 0 1px 4px alpha(black, 0.8);
+}
+
+button.video-note-mute {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 9999px;
+  background-color: alpha(black, 0.45);
+  color: white;
+}
+
+button.video-note-mute:hover {
+  background-color: alpha(black, 0.65);
+}
+
+button.video-note-mute image {
+  -gtk-icon-shadow: 0 1px 2px alpha(black, 0.7);
 }
 
 messagebubble.voice {

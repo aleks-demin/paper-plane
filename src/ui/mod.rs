@@ -80,6 +80,7 @@ pub(crate) use self::session::MessageSponsored;
 pub(crate) use self::session::MessageSticker;
 pub(crate) use self::session::MessageText;
 pub(crate) use self::session::MessageVenue;
+pub(crate) use self::session::MessageVideoNote;
 pub(crate) use self::session::MessageVoiceNote;
 pub(crate) use self::session::ReactionsChooser;
 pub(crate) use self::session::SendMediaItem;
@@ -171,6 +172,7 @@ pub(crate) fn init() {
     MessageSticker::static_type();
     MessageText::static_type();
     MessageVenue::static_type();
+    MessageVideoNote::static_type();
     MessageVoiceNote::static_type();
     PhoneNumberInput::static_type();
     RichTextLabel::static_type();

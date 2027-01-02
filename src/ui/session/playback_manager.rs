@@ -1,8 +1,8 @@
 //! A shared playback engine that owns a single `gtk::MediaFile` per session.
 //!
-//! Widgets that play media (the media viewer, and in the future audio
-//! message rows) borrow the stream of this manager instead of creating
-//! their own, so that at most one media pipeline exists per session.
+//! Widgets that play media (the media viewer, voice messages, and inline
+//! video notes) borrow the stream of this manager instead of creating their
+//! own, so that at most one media pipeline exists per session.
 //!
 //! The `MediaFile` is exposed to the clients for read-only inspection
 //! (`is_playing()`, `position()`, `duration()`) and for binding it to
@@ -14,6 +14,7 @@
 //! goes through the methods of the manager, and the per-playback hooks
 //! passed to `play_file` replace signal handlers.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
@@ -24,6 +25,21 @@ use gtk::prelude::*;
 /// The hook that is called when the stream of the current playback is
 /// prepared.
 type OnPrepared = Box<dyn Fn(&gtk::MediaFile)>;
+
+/// Identifies one playback owned by a widget of the session.
+///
+/// Unlike comparing file paths, the token distinguishes different widgets that
+/// play the same file, for example forwarded messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlaybackToken(u64);
+
+/// Options applied to the stream after the previous playback has been reset
+/// and before the new source is loaded.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlaybackOptions {
+    pub(crate) muted: bool,
+    pub(crate) looping: bool,
+}
 
 struct Inner {
     /// The shared media stream. Created empty; its source is set by
@@ -40,14 +56,20 @@ struct Inner {
     /// Called when the playback of the current source fails. Set by the
     /// widget that started the playback.
     on_error: RefCell<Option<Box<dyn Fn()>>>,
-    /// The `notify::playing` handlers of the widget that owns the current
+    /// The stream event handlers of the widget that owns the current
     /// playback. Disconnected when the playback is taken over or stopped.
-    playing_handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    stream_handler_ids: RefCell<Vec<glib::SignalHandlerId>>,
+    /// The token of the current playback, if any.
+    current_token: Cell<Option<PlaybackToken>>,
+    /// The last token handed out, used to make every token unique.
+    next_token: Cell<u64>,
+    /// Stream options to apply once the new source has a backing player.
+    pending_options: RefCell<Option<PlaybackOptions>>,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        for id in self.playing_handlers.borrow_mut().drain(..) {
+        for id in self.stream_handler_ids.borrow_mut().drain(..) {
             self.media_file.disconnect(id);
         }
     }
@@ -79,7 +101,10 @@ impl PlaybackManager {
             on_reset_previous: RefCell::new(None),
             on_prepared: RefCell::new(None),
             on_error: RefCell::new(None),
-            playing_handlers: RefCell::new(Vec::new()),
+            stream_handler_ids: RefCell::new(Vec::new()),
+            current_token: Cell::new(None),
+            next_token: Cell::new(0),
+            pending_options: RefCell::new(None),
         });
 
         media_file.connect_notify_local(
@@ -88,8 +113,14 @@ impl PlaybackManager {
                 #[strong]
                 inner,
                 move |media: &gtk::MediaFile, _| {
-                    let on_prepared = inner.on_prepared.borrow();
                     if media.is_prepared() {
+                        if let Some(options) = inner.pending_options.borrow_mut().take() {
+                            media.set_muted(options.muted);
+                            media.set_loop(options.looping);
+                        }
+                        force_audio_update(media);
+
+                        let on_prepared = inner.on_prepared.borrow();
                         if let Some(on_prepared) = on_prepared.as_ref() {
                             on_prepared(media);
                         }
@@ -133,6 +164,18 @@ impl PlaybackManager {
             .is_some_and(|current| current == path)
     }
 
+    /// Whether the playback identified by `token` is still the current one.
+    pub(crate) fn is_owner(&self, token: PlaybackToken) -> bool {
+        self.0.current_token.get() == Some(token)
+    }
+
+    /// Stops the current playback, but only if it is still owned by `token`.
+    pub(crate) fn stop_owned(&self, token: PlaybackToken) {
+        if self.is_owner(token) {
+            self.stop();
+        }
+    }
+
     /// Plays the file at `path`, taking the stream over from the previous
     /// playback.
     ///
@@ -153,7 +196,32 @@ impl PlaybackManager {
     /// `on_error` is called if the playback fails. Note that it can also
     /// be called while another widget owns the stream, so it must not
     /// assume the error belongs to this playback.
-    pub(crate) fn play_file<R, P, E>(&self, path: &str, on_reset: R, on_prepared: P, on_error: E)
+    pub(crate) fn play_file<R, P, E>(
+        &self,
+        path: &str,
+        on_reset: R,
+        on_prepared: P,
+        on_error: E,
+    ) -> PlaybackToken
+    where
+        R: Fn() + 'static,
+        P: Fn(&gtk::MediaFile) + 'static,
+        E: Fn() + 'static,
+    {
+        self.play_file_with_options(path, None, on_reset, on_prepared, on_error)
+    }
+
+    /// Like [`Self::play_file`], but applies the given muting and looping
+    /// options after the previous playback has been reset and before the new
+    /// source is loaded, so that they never leak into the previous playback.
+    pub(crate) fn play_file_with_options<R, P, E>(
+        &self,
+        path: &str,
+        options: Option<PlaybackOptions>,
+        on_reset: R,
+        on_prepared: P,
+        on_error: E,
+    ) -> PlaybackToken
     where
         R: Fn() + 'static,
         P: Fn(&gtk::MediaFile) + 'static,
@@ -162,15 +230,21 @@ impl PlaybackManager {
         if let Some(on_reset_previous) = self.0.on_reset_previous.take() {
             on_reset_previous();
         }
-        let old_handlers = std::mem::take(&mut *self.0.playing_handlers.borrow_mut());
+        let old_handlers = std::mem::take(&mut *self.0.stream_handler_ids.borrow_mut());
         for id in old_handlers {
             self.0.media_file.disconnect(id);
         }
+
+        let next_token = self.0.next_token.get().wrapping_add(1);
+        self.0.next_token.set(next_token);
+        let token = PlaybackToken(next_token);
+        self.0.current_token.set(Some(token));
 
         *self.0.on_reset_previous.borrow_mut() = Some(Box::new(on_reset));
         *self.0.on_prepared.borrow_mut() = Some(Box::new(on_prepared));
         *self.0.on_error.borrow_mut() = Some(Box::new(on_error));
         *self.0.current_path.borrow_mut() = Some(glib::GString::from(path));
+        *self.0.pending_options.borrow_mut() = options;
 
         let media = &self.0.media_file;
         if media.is_prepared() {
@@ -181,11 +255,19 @@ impl PlaybackManager {
         media.set_filename(Some(path));
 
         if media.is_prepared() {
+            if let Some(options) = self.0.pending_options.borrow_mut().take() {
+                media.set_muted(options.muted);
+                media.set_loop(options.looping);
+            }
+            force_audio_update(media);
+
             let on_prepared = self.0.on_prepared.borrow();
             if let Some(on_prepared) = on_prepared.as_ref() {
                 on_prepared(media);
             }
         }
+
+        token
     }
 
     /// Connects `on_playing` to the `playing` state of the stream on
@@ -202,13 +284,62 @@ impl PlaybackManager {
             .connect_notify_local(Some("playing"), move |media: &gtk::MediaFile, _| {
                 on_playing(media)
             });
-        self.0.playing_handlers.borrow_mut().push(id);
+        self.0.stream_handler_ids.borrow_mut().push(id);
+    }
+
+    /// Connects `on_ended` to the end of the current playback, replacing the
+    /// previous owner's connection.
+    pub(crate) fn connect_ended<F: Fn() + 'static>(&self, on_ended: F) {
+        let id = self.0.media_file.connect_notify_local(
+            Some("ended"),
+            move |media: &gtk::MediaFile, _| {
+                if media.is_ended() {
+                    on_ended();
+                }
+            },
+        );
+        self.0.stream_handler_ids.borrow_mut().push(id);
+    }
+
+    /// Connects `on_progress` to the elapsed fraction of the current playback,
+    /// replacing the previous owner's connections.
+    pub(crate) fn connect_progress<F: Fn(f64) + 'static>(&self, on_progress: F) {
+        let on_progress = Rc::new(on_progress);
+
+        let progress = Rc::clone(&on_progress);
+        let timestamp_id = self.0.media_file.connect_notify_local(
+            Some("timestamp"),
+            move |media: &gtk::MediaFile, _| {
+                progress(progress_fraction(media));
+            },
+        );
+
+        let progress = Rc::clone(&on_progress);
+        let duration_id = self.0.media_file.connect_notify_local(
+            Some("duration"),
+            move |media: &gtk::MediaFile, _| {
+                progress(progress_fraction(media));
+            },
+        );
+
+        self.0
+            .stream_handler_ids
+            .borrow_mut()
+            .extend([timestamp_id, duration_id]);
     }
 
     /// Resumes or pauses the current playback.
     pub(crate) fn toggle_pause(&self) {
         let media = &self.0.media_file;
         media.set_playing(!media.is_playing());
+    }
+
+    /// Resumes or pauses the playback identified by `token`, if it still owns
+    /// the stream.
+    pub(crate) fn toggle_pause_owned(&self, token: PlaybackToken) {
+        if self.is_owner(token) {
+            self.toggle_pause();
+        }
     }
 
     /// Whether the current stream is playing.
@@ -253,6 +384,12 @@ impl PlaybackManager {
         muted
     }
 
+    /// Mutes or unmutes the playback identified by `token`, if it still owns
+    /// the stream. Returns the new muted state.
+    pub(crate) fn toggle_muted_owned(&self, token: PlaybackToken) -> Option<bool> {
+        self.is_owner(token).then(|| self.toggle_muted())
+    }
+
     /// Stops the current playback and closes the stream, freeing the
     /// resources of the underlying pipeline, and resets the UI of the
     /// widget that owned it.
@@ -266,7 +403,7 @@ impl PlaybackManager {
             on_reset_previous();
         }
 
-        let old_handlers = std::mem::take(&mut *self.0.playing_handlers.borrow_mut());
+        let old_handlers = std::mem::take(&mut *self.0.stream_handler_ids.borrow_mut());
         for id in old_handlers {
             self.0.media_file.disconnect(id);
         }
@@ -274,6 +411,8 @@ impl PlaybackManager {
         *self.0.on_prepared.borrow_mut() = None;
         *self.0.on_error.borrow_mut() = None;
         *self.0.current_path.borrow_mut() = None;
+        self.0.current_token.set(None);
+        *self.0.pending_options.borrow_mut() = None;
 
         let media = &self.0.media_file;
         if media.is_prepared() {
@@ -282,4 +421,28 @@ impl PlaybackManager {
         media.clear();
         media.invalidate_contents();
     }
+}
+
+/// Forces GTK to push its current mute and volume settings to the player.
+///
+/// GTK only updates the underlying GStreamer player when `muted` or `volume`
+/// changes. Because their defaults are `false` and `1.0`, setting them to
+/// those values before the first playback is a no-op, leaving the player with
+/// whatever mute/volume state the sound server restored for the application
+/// (for example, a stale muted state). Toggling mute before playback starts
+/// makes GTK call `update_audio()`, which applies both properties without
+/// producing any audio.
+fn force_audio_update(media: &gtk::MediaFile) {
+    let muted = media.is_muted();
+    media.set_muted(!muted);
+    media.set_muted(muted);
+}
+
+fn progress_fraction(media: &gtk::MediaFile) -> f64 {
+    let duration = media.duration();
+    if duration <= 0 {
+        return 0.0;
+    }
+
+    (media.timestamp() as f64 / duration as f64).clamp(0.0, 1.0)
 }
